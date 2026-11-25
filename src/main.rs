@@ -8,7 +8,7 @@ mod typecheck;
 mod tests;
 
 use ast::{from_parsed_pairs, print_ast};
-use typecheck::{};
+use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
 use std::{env, error::Error, ffi::OsString, fs, io, path::PathBuf};
@@ -20,7 +20,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let source = read_source()?;
     let parsed_source = parse_source(&source).expect("Syntax Error");
-    let ast_tree = from_parsed_pairs(parsed_source).expect("AST conversion failed");
+    let mut ast_tree = from_parsed_pairs(parsed_source).expect("AST conversion failed");
+
+    typecheck(&mut ast_tree)?;
+
     print_ast(&ast_tree);
     println!("{:#?}", ast_tree);
     if (!USE_COMPILER) {
