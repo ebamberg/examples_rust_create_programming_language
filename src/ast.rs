@@ -1,7 +1,8 @@
 use crate::parser::Rule;
 use pest::error::Error;
 
-#[derive(Debug)]
+
+#[derive(Debug,Clone, Copy)]
 pub enum Type {
     Int,
     Bool,

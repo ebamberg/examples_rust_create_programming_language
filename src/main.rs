@@ -2,11 +2,13 @@ mod ast;
 mod compiler;
 mod interpreter;
 mod parser;
+mod typecheck;
 
 #[cfg(test)]
 mod tests;
 
 use ast::{from_parsed_pairs, print_ast};
+use typecheck::{};
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
 use std::{env, error::Error, ffi::OsString, fs, io, path::PathBuf};
