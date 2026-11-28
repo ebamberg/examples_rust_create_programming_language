@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, TypedExpr,Type};
+use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
 
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -27,19 +27,48 @@ impl fmt::Display for TypeCheckError {
 }
 
 fn unify (t1: Type, t2: Type) -> Result<Type, TypeCheckError> {
-    match (t1, t2) {
+    match (&t1, &t2) {
         (Type::Int, Type::Int) => Ok(Type::Int),
         (Type::Bool, Type::Bool) => Ok(Type::Bool),
-        (Type::Unknown, t) | (t, Type::Unknown) => Ok(t), // If one type is unknown, we can unify it with the other type    
+        (Type::Unknown, t) | (t, Type::Unknown) => Ok((*t).clone()), // If one type is unknown, we can unify it with the other type
         _ => Err(TypeCheckError::mismatch(t1, t2)),
     }
 }
 
-pub fn typecheck(ast: &mut Vec<TypedExpr>) -> Result<(), TypeCheckError> {
+pub fn typecheck(ast: &mut Vec<Stmt>) -> Result<(), TypeCheckError> {
     let mut symbol_table = SymbolTable::new();
 
-    for expr in ast.iter_mut() {
-        typecheck_stmt(expr, &mut symbol_table)?;
+    // 1. First pass: for mutual recursion : collect fucntion declarations and their types as functions can refer to each other
+    for stmt in ast.iter() {
+        if let Stmt::Function { name, params, return_type, .. } = stmt {
+            let param_types: Vec<Type> = params.iter().map(|(_, ty)| ty.clone()).collect();
+            let func_type = Type::Function {
+                param_types,
+                return_type: Box::new(return_type.clone()),
+            };
+            symbol_table.insert(name.clone(), func_type);
+        }
+    }
+
+    // 2. Second pass: typecheck each statement in the AST
+    for stmt in ast.iter_mut() {
+        typecheck_statement(stmt, &mut symbol_table)?;
+    }
+    Ok(())
+}
+
+fn typecheck_statement(stmt: &mut Stmt, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
+    match stmt {
+        Stmt::Function { params, body, .. } => {
+            let mut local_symbols = symbol_table.clone();
+            for (name, ty) in params {
+                local_symbols.insert(name.clone(), ty.clone());
+            }
+            for stmt in body {
+                typecheck_statement(stmt, &mut local_symbols)?;
+            }
+        }
+        Stmt::Return(expr) | Stmt::Expr(expr) => typecheck_stmt(expr, symbol_table)?,
     }
     Ok(())
 }
@@ -120,7 +149,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 
             let then_type = then_branch
                 .last()
-                .map(|stmt| stmt.ty)
+                .map(|stmt| stmt.ty.clone())
                 .unwrap_or(Type::Int);
 
             let mut result_type = then_type;
@@ -132,7 +161,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 
                 let else_type = else_branch
                     .last()
-                    .map(|stmt| stmt.ty)
+                    .map(|stmt| stmt.ty.clone())
                     .unwrap_or(Type::Int);
 
                 result_type = unify(result_type, else_type)?;
@@ -140,7 +169,26 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 
             expr.ty = result_type;
         }
-    }
+        Expr::Call { function, args } => {
+            // Implementation for function calls
+            let func_type = symbol_table.get(function).ok_or_else(|| TypeCheckError::new(format!("Undefined function: {}", function)))?.clone();        
+            if let Type::Function { param_types, return_type } = func_type {
+                if args.len() != param_types.len() {
+                    return Err(TypeCheckError::new(format!("Function {} expects {} arguments, but got {}", function, param_types.len(), args.len())));
+                }
+
+                // checks each argument against the corresponding parameter type, unify throws error if no match
+                for (arg, param_type) in args.iter_mut().zip(param_types.iter()) {
+                    typecheck_stmt(arg, symbol_table)?;        
+                    unify(arg.ty.clone(), param_type.clone())?;
+                }        
+                // parameters match specified types, so we can set the return type of the function call expression
+                expr.ty = *return_type.clone();
+            } else {
+                return Err(TypeCheckError::new(format!("{} is not a function", function)));
+            }        
+        }
+    }        
     Ok(())
 }
 
@@ -149,11 +197,15 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 mod tests {
     use super::{typecheck, typecheck_stmt, unify, SymbolTable};
     use crate::ast::{
-        ComparisonOperator, Expr, Operator, Prefix, Type, TypedExpr,
+        ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr,
     };
 
     fn typed(expr: Expr) -> TypedExpr {
         TypedExpr::unknown(expr)
+    }
+
+    fn statement(expr: Expr) -> Stmt {
+        Stmt::Expr(typed(expr))
     }
 
     #[test]
@@ -382,25 +434,27 @@ mod tests {
     #[test]
     fn typecheck_checks_every_expression_in_sequence() {
         let mut ast = vec![
-            typed(Expr::Assignment {
+            statement(Expr::Assignment {
                 name: "count".to_owned(),
                 value: Box::new(typed(Expr::Int(5))),
             }),
-            typed(Expr::Variable("count".to_owned())),
+            statement(Expr::Variable("count".to_owned())),
         ];
 
         typecheck(&mut ast).unwrap();
 
-        assert_eq!(ast[0].ty, Type::Int);
-        assert_eq!(ast[1].ty, Type::Int);
+        let Stmt::Expr(first) = &ast[0] else { panic!("expected expression statement") };
+        let Stmt::Expr(second) = &ast[1] else { panic!("expected expression statement") };
+        assert_eq!(first.ty, Type::Int);
+        assert_eq!(second.ty, Type::Int);
     }
 
     #[test]
     fn typecheck_stops_on_error() {
         let mut ast = vec![
-            typed(Expr::Int(1)),
-            typed(Expr::Variable("missing".to_owned())),
-            typed(Expr::Bool(true)),
+            statement(Expr::Int(1)),
+            statement(Expr::Variable("missing".to_owned())),
+            statement(Expr::Bool(true)),
         ];
 
         let error = typecheck(&mut ast).unwrap_err();

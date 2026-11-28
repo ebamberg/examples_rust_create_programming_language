@@ -13,12 +13,19 @@
 WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 
 Program = _{ SOI ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ EOI }
-Stmt = _{ Conditional | Assignment | Expr }
-Expr = { Comparison }
+// Statements
+Stmt = _{ Function | SimpleStmt }
+SimpleStmt = _{ (Return | Assignment | Expr) }
+
+Expr = { Conditional | Comparison }
 Comparison = { Additive ~ (CompOp ~ Additive)* }
 Additive = { Multiplicative ~ ((AddOperator ~ Multiplicative)*) }
 Multiplicative = { UnaryExpr ~ ((MulOperator ~ UnaryExpr)*) }
-UnaryExpr = { Prefix? ~ Primary }
+UnaryExpr = { Prefix? ~ Postfix }
+Postfix = _{ Primary ~ CallArgs* }
+CallArgs = { "(" ~ Args? ~ ")" }
+Args = _{ Expr ~ ("," ~ Expr)* }
+//Primary
 Primary = { Literal | Identifier | "(" ~ Expr ~ ")" }
 
 
@@ -46,13 +53,16 @@ CompOp = { "<=" | ">=" | "<" | ">" | "==" | "!=" }
  * ---------------------------------------------------------------- */
 Identifier = @{ !KEYWORD ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 
-// Function = { "fn" ~ Identifier ~ "(" ~ Params? ~ ")" ~ Block }  // Example: fn add(a, b) { return a + b }
-
 // Variable assignment
 Assignment = { "let" ~ Identifier ~ (":" ~ Type)? ~ "=" ~ Expr } // Example: let x = 42
 
+// function definition
+Function = { "fn" ~ Identifier ~ "(" ~ Params? ~ ")" ~ ("->" ~ Type)? ~ Block }  // Example: fn add(a, b) { return a + b; }
+Params = _{ TypedParam ~ ("," ~ TypedParam)* }
+TypedParam = _{Identifier ~ ":" ~ Type}
+
 // Return statement
-// Return = { "return" ~ Expr } // Example: return x + 1
+Return = { "return" ~ Expr } // Example: return x + 1
 
 
 /* ----------------------------------------------------------------

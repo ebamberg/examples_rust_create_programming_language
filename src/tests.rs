@@ -1,4 +1,9 @@
-use crate::{ast::from_parsed_pairs, compiler, interpreter, parser::parse_source};
+use crate::{
+    ast::{from_parsed_pairs, from_parsed_program, Expr, Stmt},
+    compiler,
+    interpreter,
+    parser::parse_source,
+};
 use std::{ffi::OsString, fs, io::ErrorKind};
 
 #[test]
@@ -22,6 +27,27 @@ fn reads_filename_from_argument() {
         .expect("argument filename should be readable");
     fs::remove_file(filename).expect("temporary input file should be removed");
     assert_eq!(source, expected);
+}
+
+#[test]
+fn function_definition_is_converted_to_ast() {
+    let parsed = parse_source("fn add(left, right) { return left + right; }")
+        .expect("function definition should parse");
+    let program = from_parsed_program(parsed).expect("function AST should be created");
+
+    match &program[0] {
+        Stmt::Function { name, params, body } => {
+            assert_eq!(name, "add");
+            assert_eq!(params, &["left", "right"]);
+            match body.as_slice() {
+                [Stmt::Return(value)] => {
+                    assert!(matches!(&value.expr, Expr::Binary { .. }));
+                }
+                statements => panic!("expected a single return statement, got {statements:?}"),
+            }
+        }
+        statement => panic!("expected a function statement, got {statement:?}"),
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ mod typecheck;
 #[cfg(test)]
 mod tests;
 
-use ast::{from_parsed_pairs, print_ast};
+use ast::{from_parsed_program, print_ast, Stmt};
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
@@ -20,13 +20,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let source = read_source()?;
     let parsed_source = parse_source(&source).expect("Syntax Error");
-    let mut ast_tree = from_parsed_pairs(parsed_source).expect("AST conversion failed");
+    let mut program = from_parsed_program(parsed_source).expect("AST conversion failed");
+    println!("{program:#?}");
 
-    typecheck(&mut ast_tree)?;
+    typecheck(&mut program)?;
 
-    print_ast(&ast_tree);
-    println!("{:#?}", ast_tree);
-    if (!USE_COMPILER) {
+    print_ast(&program);
+    
+    let ast_tree: Vec<_> = program
+        .into_iter()
+        .filter_map(|statement| match statement {
+            Stmt::Expr(expression) => Some(expression),
+            Stmt::Function { .. } | Stmt::Return(_) => None,
+        })
+        .collect();
+
+    if !USE_COMPILER {
         interpreter::interpret(ast_tree);
     } else {
         let expression_count = ast_tree.len();

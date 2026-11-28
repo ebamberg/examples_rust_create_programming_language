@@ -68,6 +68,12 @@ mod tests {
     }
 
     #[test]
+    fn parses_chained_function_calls() {
+        assert!(parse_source("getFunction()()").is_ok());
+        assert!(parse_source("let result = getFunction()(1) + 2").is_ok());
+    }
+
+    #[test]
     fn parses_semicolon_separated_expressions() {
         let expressions: Vec<_> = parse_source("1+2;\n3*4")
             .expect("semicolon-separated expressions should parse")

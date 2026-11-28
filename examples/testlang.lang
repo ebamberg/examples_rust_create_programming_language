@@ -1,4 +1,12 @@
+
+fn add(a, b) { 
+    return a + b 
+};
+
+add(5,3);
+
 let a=-10;
+
 
 if ( a==10) {
     let b=2;
@@ -6,4 +14,5 @@ if ( a==10) {
     let b=4;
 };
 b;
+
 

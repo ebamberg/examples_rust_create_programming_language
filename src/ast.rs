@@ -2,10 +2,11 @@ use crate::parser::Rule;
 use pest::error::Error;
 
 
-#[derive(Debug,Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Type {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Type {        
     Int,
     Bool,
+    Function { param_types: Vec<Type>, return_type: Box<Type> },
     Unknown,
 }
 
@@ -54,6 +55,17 @@ impl TypedExpr {
     }
 }
 
+#[derive(Debug)]
+pub enum Stmt {
+    Function {
+        name: String,
+        params: Vec<(String, Type)>,
+        return_type: Type,
+        body: Vec<Stmt>,
+    },
+    Return(TypedExpr),
+    Expr(TypedExpr),
+}
 
 
 #[derive(Debug)]
@@ -68,6 +80,10 @@ pub enum Expr {
     Unary {
         prefix: Prefix,
         operand: Box<TypedExpr>,
+    },
+    Call {
+        function: String,
+        args: Vec<TypedExpr>,
     },
     Binary {
         operator: Operator,
@@ -84,6 +100,31 @@ pub enum Expr {
         then_branch: Vec<TypedExpr>,
         else_branch: Option<Vec<TypedExpr>>,
     },
+}
+
+pub fn from_parsed_program(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<Stmt>, Error<Rule>> {
+    let mut statements = Vec::new();
+
+    for pair in pairs {
+        match pair.as_rule() {
+            Rule::Function => statements.push(function_to_ast(pair)),
+            Rule::Return => statements.push(return_to_ast(pair)),
+            Rule::Expr => statements.push(Stmt::Expr(expr_to_ast(pair))),
+            Rule::Assignment => statements.push(Stmt::Expr(assignment_to_ast(pair))),
+            Rule::Conditional => statements.push(Stmt::Expr(conditional_to_ast(pair))),
+            Rule::EOI => {}
+            rule => {
+                return Err(Error::new_from_span(
+                    pest::error::ErrorVariant::CustomError {
+                        message: format!("Unexpected rule: {rule:?}"),
+                    },
+                    pair.as_span(),
+                ));
+            }
+        }
+    }
+
+    Ok(statements)
 }
 
 pub fn from_parsed_pairs(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<TypedExpr>, Error<Rule>> {
@@ -109,6 +150,78 @@ pub fn from_parsed_pairs(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<Type
     Ok(ast)
 }
 
+fn type_from_pair(pair: pest::iterators::Pair<Rule>) -> Type {
+    // A `Type` parse node contains exactly one of these concrete type nodes.
+    let mut inner = pair.into_inner();
+    match inner.next().map(|child| child.as_rule()) {
+        Some(Rule::IntTypeIdent) => Type::Int,
+        Some(Rule::BoolTypeIdent) => Type::Bool,
+        other => panic!("Unknown type in function definition: {other:?}"),
+    }
+}
+
+fn function_to_ast(pair: pest::iterators::Pair<Rule>) -> Stmt {
+    let mut inner = pair.into_inner();
+    let name = inner.next().unwrap().as_str().to_owned();
+
+    // Parameters are stored directly as `(name, type)` tuples.
+    let mut params = Vec::new();
+    let mut return_type = Type::Unknown;
+    let mut body = None;
+
+    while let Some(child) = inner.next() {
+        match child.as_rule() {
+            Rule::Identifier => {
+                // A parameter is encoded by the grammar as Identifier ~ ":" ~ Type.
+                // Pest's silent TypedParam and colon are not emitted, so the next
+                // child is the parameter's Type node.
+                let type_pair = inner
+                    .next()
+                    .expect("parameter identifier must be followed by a type");
+
+                assert_eq!(type_pair.as_rule(), Rule::Type);
+
+                params.push((
+                    child.as_str().to_owned(),
+                    type_from_pair(type_pair),
+                ));
+            }
+            Rule::Type => {
+                // If it was not consumed as a parameter type, this is the
+                // function's return type.
+                return_type = type_from_pair(child);
+            }
+            Rule::Block => body = Some(block_to_stmts(child)),
+            rule => panic!("Unexpected child in function definition: {rule:?}"),
+        }
+    }
+
+    Stmt::Function {
+        name,
+        params,
+        return_type,
+        body: body.expect("function definition should contain a block"),
+    }
+}
+
+fn return_to_ast(pair: pest::iterators::Pair<Rule>) -> Stmt {
+    let value = expr_to_ast(pair.into_inner().next().unwrap());
+    Stmt::Return(value)
+}
+
+fn block_to_stmts(pair: pest::iterators::Pair<Rule>) -> Vec<Stmt> {
+    pair.into_inner()
+        .map(|pair| match pair.as_rule() {
+            Rule::Function => function_to_ast(pair),
+            Rule::Return => return_to_ast(pair),
+            Rule::Expr => Stmt::Expr(expr_to_ast(pair)),
+            Rule::Assignment => Stmt::Expr(assignment_to_ast(pair)),
+            Rule::Conditional => Stmt::Expr(conditional_to_ast(pair)),
+            rule => panic!("Unexpected statement in block: {rule:?}"),
+        })
+        .collect()
+}
+
 fn assignment_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
     let mut inner = pair.into_inner();
     let name = inner.next().unwrap().as_str().to_owned();
@@ -126,6 +239,7 @@ fn expr_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
         Rule::Additive => additive_to_ast(pair),
         Rule::Multiplicative => multiplicative_to_ast(pair),
         Rule::UnaryExpr => unary_expr_to_ast(pair),
+        Rule::Conditional => conditional_to_ast(pair),
         Rule::Primary => primary_to_ast(pair),
         Rule::Int => int_to_ast(pair),
         Rule::Bool => bool_to_ast(pair),
@@ -293,10 +407,29 @@ fn bool_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
     TypedExpr::new(Expr::Bool(pair.as_str() == "true"), Type::Bool)
 }
 
-pub fn print_ast(ast: &[TypedExpr]) {
+pub fn print_ast(ast: &[Stmt]) {
     println!("AST");
-    for (index, node) in ast.iter().enumerate() {
-        print_node(node, "", index == ast.len() - 1);
+    for (index, stmt) in ast.iter().enumerate() {
+        print_statement(stmt, "", index == ast.len() - 1);
+    }
+}
+
+fn print_statement(stmt: &Stmt, node_prefix: &str, is_last: bool) {
+    let branch = if is_last { "\\-- " } else { "|-- " };
+    match stmt {
+        Stmt::Function { name, params, return_type, body } => {
+            println!("{node_prefix}{branch}Function({name}, {params:?}) -> {return_type:?}");
+            let child_prefix = format!("{node_prefix}{}   ", if is_last { "    " } else { "|" });
+            for (index, stmt) in body.iter().enumerate() {
+                print_statement(stmt, &child_prefix, index == body.len() - 1);
+            }
+        }
+        Stmt::Return(expr) => {
+            println!("{node_prefix}{branch}Return");
+            let child_prefix = format!("{node_prefix}{}   ", if is_last { "    " } else { "|" });
+            print_node(expr, &child_prefix, true);
+        }
+        Stmt::Expr(expr) => print_node(expr, node_prefix, is_last),
     }
 }
 
@@ -329,6 +462,14 @@ fn print_node(node: &TypedExpr, node_prefix: &str, is_last: bool) {
             println!("{child_prefix}\\-- Right");
             let right_prefix = format!("{child_prefix}    ");
             print_node(right, &right_prefix, true);
+        }
+        Expr::Call { function, args } => {
+            println!("{node_prefix}{branch}Call({function})");
+            let child_prefix = format!("{node_prefix}{}   ", if is_last { "    " } else { "|" });
+            for (index, arg) in args.iter().enumerate() {
+                let is_last_arg = index == args.len() - 1;
+                print_node(arg, &child_prefix, is_last_arg);
+            }
         }
         Expr::Comparison {
             operator,
