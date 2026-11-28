@@ -1,9 +1,12 @@
 
-fn add(a, b) { 
-    return a + b 
+fn domath(a: int, b: int) -> int {
+    fn add(a: int, b: int) -> int { 
+        return a + b;
+    };
+    return add(a,b);
 };
 
-add(5,3);
+domath(5,3);
 
 let a=-10;
 

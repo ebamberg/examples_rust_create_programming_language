@@ -157,6 +157,9 @@ fn eval<'ctx>(
                 .build_int_z_extend(comparison, i32_type, "comparison_result")
                 .unwrap()
         }
+            Expr::Call { function, .. } => {
+                panic!("Function calls are not supported by the compiler: {function}")
+            }
         Expr::Conditional {
             condition,
             then_branch,

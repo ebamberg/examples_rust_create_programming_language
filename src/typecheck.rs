@@ -64,6 +64,18 @@ fn typecheck_statement(stmt: &mut Stmt, symbol_table: &mut SymbolTable) -> Resul
             for (name, ty) in params {
                 local_symbols.insert(name.clone(), ty.clone());
             }
+            for stmt in body.iter() {
+                if let Stmt::Function { name, params, return_type, .. } = stmt {
+                    let param_types = params.iter().map(|(_, ty)| ty.clone()).collect();
+                    local_symbols.insert(
+                        name.clone(),
+                        Type::Function {
+                            param_types,
+                            return_type: Box::new(return_type.clone()),
+                        },
+                    );
+                }
+            }
             for stmt in body {
                 typecheck_statement(stmt, &mut local_symbols)?;
             }

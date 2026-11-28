@@ -366,15 +366,28 @@ fn unary_expr_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
     let mut inner = pair.into_inner();
     let first = inner.next().unwrap();
 
-    if first.as_rule() == Rule::Prefix {
-        let prefix = prefix_to_ast(first);
-        let operand = primary_to_ast(inner.next().unwrap());
-        TypedExpr::unknown(Expr::Unary {
-            prefix,
-            operand: Box::new(operand),
-        })
+    let (prefix, primary) = if first.as_rule() == Rule::Prefix {
+        (Some(prefix_to_ast(first)), inner.next().unwrap())
     } else {
-        primary_to_ast(first)
+        (None, first)
+    };
+
+    let mut expression = primary_to_ast(primary);
+    for call_args in inner {
+        let args = call_args.into_inner().map(expr_to_ast).collect();
+        let function = match expression.expr {
+            Expr::Variable(name) => name,
+            _ => panic!("Only named functions can be called"),
+        };
+        expression = TypedExpr::unknown(Expr::Call { function, args });
+    }
+
+    match prefix {
+        Some(prefix) => TypedExpr::unknown(Expr::Unary {
+            prefix,
+            operand: Box::new(expression),
+        }),
+        None => expression,
     }
 }
 

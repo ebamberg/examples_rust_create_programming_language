@@ -31,14 +31,14 @@ fn reads_filename_from_argument() {
 
 #[test]
 fn function_definition_is_converted_to_ast() {
-    let parsed = parse_source("fn add(left, right) { return left + right; }")
+    let parsed = parse_source("fn add(left: int, right: int) -> int { return left + right; }")
         .expect("function definition should parse");
     let program = from_parsed_program(parsed).expect("function AST should be created");
 
     match &program[0] {
-        Stmt::Function { name, params, body } => {
+        Stmt::Function { name, params, body, .. } => {
             assert_eq!(name, "add");
-            assert_eq!(params, &["left", "right"]);
+            assert_eq!(params, &[("left".to_owned(), crate::ast::Type::Int), ("right".to_owned(), crate::ast::Type::Int)]);
             match body.as_slice() {
                 [Stmt::Return(value)] => {
                     assert!(matches!(&value.expr, Expr::Binary { .. }));
@@ -48,6 +48,48 @@ fn function_definition_is_converted_to_ast() {
         }
         statement => panic!("expected a function statement, got {statement:?}"),
     }
+}
+
+#[test]
+fn interpreter_executes_a_parsed_function_call() {
+    let parsed = parse_source(
+        "fn add(left: int, right: int) -> int { return left + right; }; add(5, 3);",
+    )
+    .expect("function program should parse");
+    let mut program = from_parsed_program(parsed).expect("function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("function program should typecheck");
+
+    assert_eq!(interpreter::eval_program(&program), [8]);
+}
+
+#[test]
+fn interpreter_executes_a_nested_local_function() {
+    let source = "fn outer(value: int) -> int { fn add_local(amount: int) -> int { return value + amount; }; return add_local(4); }; outer(3);";
+    let parsed = parse_source(source).expect("nested function program should parse");
+    let mut program = from_parsed_program(parsed).expect("nested function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("nested function program should typecheck");
+
+    assert_eq!(interpreter::eval_program(&program), [7]);
+}
+
+#[test]
+fn local_function_can_call_a_later_declared_local_function() {
+    let source = "fn outer(value: int) -> int { fn first(input: int) -> int { return second(input); }; fn second(input: int) -> int { return input + 1; }; return first(value); }; outer(4);";
+    let parsed = parse_source(source).expect("nested function program should parse");
+    let mut program = from_parsed_program(parsed).expect("nested function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("nested function program should typecheck");
+
+    assert_eq!(interpreter::eval_program(&program), [5]);
+}
+
+#[test]
+fn local_function_can_call_itself_recursively() {
+    let source = "fn outer(value: int) -> int { fn factorial(n: int) -> int { if (n == 0) { 1 } else { n * factorial(n - 1) }; }; return factorial(value); }; outer(5);";
+    let parsed = parse_source(source).expect("recursive function program should parse");
+    let mut program = from_parsed_program(parsed).expect("recursive function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("recursive function program should typecheck");
+
+    assert_eq!(interpreter::eval_program(&program), [120]);
 }
 
 #[test]
@@ -112,7 +154,7 @@ fn eval(source: &str) -> i32 {
     let ast = from_parsed_pairs(parsed).expect("AST conversion should succeed");
     assert_eq!(ast.len(), 1, "expected one expression");
     let mut scope = interpreter::Scope::default();
-    interpreter::eval(&ast[0], &mut scope)
+    interpreter::eval_expressions(&ast[0], &mut scope)
 }
 
 fn eval_program(source: &str) -> Vec<i32> {
@@ -120,7 +162,7 @@ fn eval_program(source: &str) -> Vec<i32> {
     let ast = from_parsed_pairs(parsed).expect("AST conversion should succeed");
     let mut scope = interpreter::Scope::default();
     ast.iter()
-        .map(|node| interpreter::eval(node, &mut scope))
+        .map(|node| interpreter::eval_expressions(node, &mut scope))
         .collect()
 }
 
