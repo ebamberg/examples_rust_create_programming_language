@@ -25,14 +25,13 @@ pub fn new_compiler_context() -> Context {
 
 pub fn compile<'ctx>(context: &'ctx Context, program: Vec<Stmt>) -> Module<'ctx> {
     let module = context.create_module("main_module");
-    let mut next_function_id = 0;
     let functions = compile_function_group(
         context,
         &module,
         &program,
         &[],
+        &[],
         &HashMap::new(),
-        &mut next_function_id,
     );
     let expressions: Vec<_> = program
         .iter()
@@ -73,13 +72,15 @@ fn compile_function_group<'ctx>(
     module: &Module<'ctx>,
     declarations: &[Stmt],
     available_variables: &[String],
+    scope_path: &[String],
     inherited_functions: &HashMap<String, CompiledFunction<'ctx>>,
-    next_function_id: &mut usize,
 ) -> HashMap<String, CompiledFunction<'ctx>> {
     let i32_type = context.i32_type();
+    // Keep enclosing functions visible, then let declarations in this group shadow them.
     let mut functions = inherited_functions.clone();
     let mut current_functions = Vec::new();
 
+    // Register every function before compiling bodies so forward and recursive calls resolve.
     for stmt in declarations {
         let Stmt::Function {
             name, params, body, ..
@@ -87,6 +88,7 @@ fn compile_function_group<'ctx>(
         else {
             continue;
         };
+        // Captures are hidden leading parameters; explicit parameters take precedence by name.
         let captures: Vec<_> = available_variables
             .iter()
             .filter(|capture| !params.iter().any(|(param, _)| param == *capture))
@@ -94,30 +96,40 @@ fn compile_function_group<'ctx>(
             .collect();
         let parameter_types = vec![i32_type.into(); captures.len() + params.len()];
         let function_type = i32_type.fn_type(&parameter_types, false);
-        let function_name = format!("lang_fn_{}", *next_function_id);
-        *next_function_id += 1;
+        // Use the lexical path for a unique backend symbol while calls use the source name.
+        let mut function_path = scope_path.to_vec();
+        function_path.push(name.clone());
+        let function_name = mangle_function_name(&function_path);
         let function = module.add_function(&function_name, function_type, None);
         let compiled = CompiledFunction {
             value: function,
             captures,
         };
+        // Source-level calls resolve by name to the compiled LLVM function and capture list.
         functions.insert(name.clone(), compiled.clone());
-        current_functions.push((params.as_slice(), body.as_slice(), compiled.clone()));
+        current_functions.push((
+            params.as_slice(),
+            body.as_slice(),
+            function_path,
+            compiled.clone(),
+        ));
     }
 
-    for (params, body, compiled) in current_functions {
+    // Compile bodies only after this scope's complete function map has been built.
+    for (params, body, function_path, compiled) in current_functions {
         let mut local_names = compiled.captures.clone();
         local_names.extend(params.iter().map(|(name, _)| name.clone()));
         local_names.extend(assigned_names(body));
         deduplicate_names(&mut local_names);
 
+        // Recursively compile nested declarations with this function's locals and scope path.
         let nested_functions = compile_function_group(
             context,
             module,
             body,
             &local_names,
+            &function_path,
             &functions,
-            next_function_id,
         );
         compile_function_body(
             context,
@@ -131,6 +143,10 @@ fn compile_function_group<'ctx>(
     }
 
     functions
+}
+
+fn mangle_function_name(scope_path: &[String]) -> String {
+    scope_path.join(".")
 }
 
 fn assigned_names(statements: &[Stmt]) -> Vec<String> {

@@ -13,7 +13,7 @@ use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
 use std::{env, error::Error, ffi::OsString, fs, io, path::PathBuf};
 
-const USE_COMPILER: bool = false;
+const USE_COMPILER: bool = true;
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("Simple Calculator parsing example!");

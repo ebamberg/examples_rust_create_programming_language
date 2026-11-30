@@ -105,6 +105,21 @@ fn compiler_executes_a_capturing_local_function() {
 }
 
 #[test]
+fn compiler_mangles_same_named_functions_by_scope() {
+    let source = "fn left(value: int) -> int { fn helper(amount: int) -> int { return value + amount; }; return helper(2); }; fn right(value: int) -> int { fn helper(amount: int) -> int { return value * amount; }; return helper(3); }; left(5) + right(4);";
+    let parsed = parse_source(source).expect("function program should parse");
+    let mut program = from_parsed_program(parsed).expect("function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("function program should typecheck");
+    let context = compiler::new_compiler_context();
+    let module = compiler::compile(&context, program);
+    let ir = module.print_to_string().to_string();
+
+    assert!(ir.contains("@left.helper"));
+    assert!(ir.contains("@right.helper"));
+    assert_eq!(compiler::execute_jit(module), [19]);
+}
+
+#[test]
 fn compiler_executes_a_local_call_to_a_later_declaration() {
     let source = "fn outer(value: int) -> int { fn first(input: int) -> int { return second(input); }; fn second(input: int) -> int { return input + 1; }; return first(value); }; outer(4);";
     let parsed = parse_source(source).expect("nested function program should parse");
