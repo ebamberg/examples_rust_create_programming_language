@@ -7,7 +7,7 @@ mod typecheck;
 #[cfg(test)]
 mod tests;
 
-use ast::{from_parsed_program, print_ast, Stmt};
+use ast::{from_parsed_program, print_ast};
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
@@ -30,18 +30,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !USE_COMPILER {
         interpreter::interpret(&program);
     } else {
-        let ast_tree: Vec<_> = program
-            .into_iter()
-            .filter_map(|statement| match statement {
-                Stmt::Expr(expression) => Some(expression),
-                Stmt::Function { .. } | Stmt::Return(_) => None,
-            })
-            .collect();
-        let expression_count = ast_tree.len();
         let compiler_context = compiler::new_compiler_context();
-        let module = compile(&compiler_context, ast_tree);
+        let module = compile(&compiler_context, program);
         print_intermediate_code(&module);
-        execute_jit(module, expression_count);
+        execute_jit(module);
     }
     Ok(())
 }

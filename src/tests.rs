@@ -93,15 +93,51 @@ fn local_function_can_call_itself_recursively() {
 }
 
 #[test]
+fn compiler_executes_a_capturing_local_function() {
+    let source = "fn outer(value: int) -> int { fn add_local(amount: int) -> int { return value + amount; }; return add_local(4); }; outer(3);";
+    let parsed = parse_source(source).expect("nested function program should parse");
+    let mut program = from_parsed_program(parsed).expect("nested function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("nested function program should typecheck");
+    let context = compiler::new_compiler_context();
+    let module = compiler::compile(&context, program);
+
+    assert_eq!(compiler::execute_jit(module), [7]);
+}
+
+#[test]
+fn compiler_executes_a_local_call_to_a_later_declaration() {
+    let source = "fn outer(value: int) -> int { fn first(input: int) -> int { return second(input); }; fn second(input: int) -> int { return input + 1; }; return first(value); }; outer(4);";
+    let parsed = parse_source(source).expect("nested function program should parse");
+    let mut program = from_parsed_program(parsed).expect("nested function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("nested function program should typecheck");
+    let context = compiler::new_compiler_context();
+    let module = compiler::compile(&context, program);
+
+    assert_eq!(compiler::execute_jit(module), [5]);
+}
+
+#[test]
+fn compiler_executes_recursive_local_function_calls() {
+    let source = "fn outer(value: int) -> int { fn factorial(n: int) -> int { if (n == 0) { 1 } else { n * factorial(n - 1) }; }; return factorial(value); }; outer(5);";
+    let parsed = parse_source(source).expect("recursive function program should parse");
+    let mut program = from_parsed_program(parsed).expect("recursive function AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("recursive function program should typecheck");
+    let context = compiler::new_compiler_context();
+    let module = compiler::compile(&context, program);
+
+    assert_eq!(compiler::execute_jit(module), [120]);
+}
+
+#[test]
 fn default_program_executes_every_expression() {
     let source = "3*4+6/3;\n10-4*2";
     let parsed = parse_source(&source).expect("default example should parse");
     let ast = from_parsed_pairs(parsed).expect("default example should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
 
-    let results = compiler::execute_jit(module, expression_count);
+    let results = compiler::execute_jit(module);
 
     assert_eq!(results, [14, 2]);
 }
@@ -263,10 +299,10 @@ fn conditional_compares_negated_variable_to_integer() {
 
     let parsed = parse_source(source).expect("program should parse");
     let ast = from_parsed_pairs(parsed).expect("program should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
-    let jit_results = compiler::execute_jit(module, expression_count);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
+    let jit_results = compiler::execute_jit(module);
 
     assert_eq!(interpreter_results, [20, 2, 2]);
     assert_eq!(jit_results, [20, 2, 2]);
@@ -277,11 +313,11 @@ fn jit_evaluates_comparison_assignment() {
     let parsed = parse_source("let a=3; let below=a<10; below")
         .expect("program should parse");
     let ast = from_parsed_pairs(parsed).expect("program should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
 
-    assert_eq!(compiler::execute_jit(module, expression_count), [3, 1, 1]);
+    assert_eq!(compiler::execute_jit(module), [3, 1, 1]);
 }
 
 #[test]
@@ -289,11 +325,11 @@ fn jit_executes_conditional_block() {
     let parsed = parse_source("let a=3; if (a<10) { 7; } else { 4; }")
         .expect("program should parse");
     let ast = from_parsed_pairs(parsed).expect("program should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
 
-    assert_eq!(compiler::execute_jit(module, expression_count), [3, 7]);
+    assert_eq!(compiler::execute_jit(module), [3, 7]);
 }
 
 #[test]
@@ -301,22 +337,22 @@ fn jit_executes_truthy_and_negated_conditions() {
     let parsed = parse_source("let a=false; if (!a) { 2; } else { 4; }")
         .expect("program should parse");
     let ast = from_parsed_pairs(parsed).expect("program should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
 
-    assert_eq!(compiler::execute_jit(module, expression_count), [0, 2]);
+    assert_eq!(compiler::execute_jit(module), [0, 2]);
 }
 
 #[test]
 fn jit_resolves_variables_across_statements() {
     let parsed = parse_source("let a=3; let b=a*2; b+a").expect("program should parse");
     let ast = from_parsed_pairs(parsed).expect("program should convert to an AST");
-    let expression_count = ast.len();
     let context = compiler::new_compiler_context();
-    let module = compiler::compile(&context, ast);
+    let program = ast.into_iter().map(Stmt::Expr).collect();
+    let module = compiler::compile(&context, program);
 
-    let results = compiler::execute_jit(module, expression_count);
+    let results = compiler::execute_jit(module);
 
     assert_eq!(results, [3, 6, 9]);
 }

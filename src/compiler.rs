@@ -1,74 +1,289 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, TypedExpr};
+use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr};
 
+use inkwell::builder::Builder;
+use inkwell::context::Context;
 use inkwell::execution_engine::JitFunction;
 use inkwell::module::Module;
-use inkwell::context::Context;
-use inkwell::values::IntValue;
-use inkwell::values::PointerValue;
 use inkwell::types::IntType;
-use inkwell::builder::Builder;
+use inkwell::values::PointerValue;
+use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue};
 use inkwell::IntPredicate;
 use std::collections::HashMap;
 
-
 const ENTRYPOINT_FN_PREFIX: &str = "jit_";
 
+#[derive(Clone)]
+struct CompiledFunction<'ctx> {
+    value: FunctionValue<'ctx>,
+    captures: Vec<String>,
+}
+
 pub fn new_compiler_context() -> Context {
-    // Placeholder for creating a new compiler context
     println!("Creating new compiler context...");
     Context::create()
 }
 
-// <'ctx> is a lifetime parameter , Context and Module are generic over this lifetime, meaning they can hold references that live at least as long as 'ctx. This is important for ensuring that the LLVM context and module are valid for the duration of their use in the compilation process.
-pub fn compile<'ctx>(context: &'ctx Context, ast: Vec<TypedExpr>) -> Module<'ctx> {
-    // Placeholder for compilation logic
-    println!("Compiling AST...");
-
-    // init llvm inkwell context, module, and builder
+pub fn compile<'ctx>(context: &'ctx Context, program: Vec<Stmt>) -> Module<'ctx> {
     let module = context.create_module("main_module");
-    let builder = context.create_builder(); 
+    let mut next_function_id = 0;
+    let functions = compile_function_group(
+        context,
+        &module,
+        &program,
+        &[],
+        &HashMap::new(),
+        &mut next_function_id,
+    );
+    let expressions: Vec<_> = program
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Expr(expression) => Some(expression),
+            Stmt::Function { .. } | Stmt::Return(_) => None,
+        })
+        .collect();
+    compile_expression_entries(context, &module, &expressions, &functions);
+    module
+}
 
-    
-    /* define i32 @jit() {
-        entry:
-            ... compiled code
-        ret i32 %result
-        } */
-
-    // define i32 @add(i32 %x, i32 %y) {   
-    // working with int32 type
+fn compile_expression_entries<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    expressions: &[&TypedExpr],
+    functions: &HashMap<String, CompiledFunction<'ctx>>,
+) {
+    let builder = context.create_builder();
     let i32_type = context.i32_type();
     let mut variables = HashMap::new();
 
     let fn_entrypoint_interface = i32_type.fn_type(&[], false);
-    for (index, node) in ast.iter().enumerate() {
+    for (index, node) in expressions.iter().enumerate() {
         let function_name = format!("{ENTRYPOINT_FN_PREFIX}{index}");
-        let fn_entrypoint =
-            module.add_function(&function_name, fn_entrypoint_interface, None);
+        let fn_entrypoint = module.add_function(&function_name, fn_entrypoint_interface, None);
         let entry_basic_block = context.append_basic_block(fn_entrypoint, "entry");
         builder.position_at_end(entry_basic_block);
 
-        let result = eval(&builder, i32_type, node, &module, &mut variables);
+        let result =
+            compile_expression(&builder, i32_type, node, module, &mut variables, functions);
         builder.build_return(Some(&result)).unwrap();
     }
+}
 
-    module
+fn compile_function_group<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    declarations: &[Stmt],
+    available_variables: &[String],
+    inherited_functions: &HashMap<String, CompiledFunction<'ctx>>,
+    next_function_id: &mut usize,
+) -> HashMap<String, CompiledFunction<'ctx>> {
+    let i32_type = context.i32_type();
+    let mut functions = inherited_functions.clone();
+    let mut current_functions = Vec::new();
+
+    for stmt in declarations {
+        let Stmt::Function {
+            name, params, body, ..
+        } = stmt
+        else {
+            continue;
+        };
+        let captures: Vec<_> = available_variables
+            .iter()
+            .filter(|capture| !params.iter().any(|(param, _)| param == *capture))
+            .cloned()
+            .collect();
+        let parameter_types = vec![i32_type.into(); captures.len() + params.len()];
+        let function_type = i32_type.fn_type(&parameter_types, false);
+        let function_name = format!("lang_fn_{}", *next_function_id);
+        *next_function_id += 1;
+        let function = module.add_function(&function_name, function_type, None);
+        let compiled = CompiledFunction {
+            value: function,
+            captures,
+        };
+        functions.insert(name.clone(), compiled.clone());
+        current_functions.push((params.as_slice(), body.as_slice(), compiled.clone()));
+    }
+
+    for (params, body, compiled) in current_functions {
+        let mut local_names = compiled.captures.clone();
+        local_names.extend(params.iter().map(|(name, _)| name.clone()));
+        local_names.extend(assigned_names(body));
+        deduplicate_names(&mut local_names);
+
+        let nested_functions = compile_function_group(
+            context,
+            module,
+            body,
+            &local_names,
+            &functions,
+            next_function_id,
+        );
+        compile_function_body(
+            context,
+            module,
+            compiled,
+            params,
+            body,
+            &local_names,
+            &nested_functions,
+        );
+    }
+
+    functions
+}
+
+fn assigned_names(statements: &[Stmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    for stmt in statements {
+        match stmt {
+            Stmt::Expr(expression) | Stmt::Return(expression) => {
+                collect_assigned_names(expression, &mut names);
+            }
+            Stmt::Function { .. } => {}
+        }
+    }
+    names
+}
+
+fn collect_assigned_names(expression: &TypedExpr, names: &mut Vec<String>) {
+    match &expression.expr {
+        Expr::Assignment { name, value } => {
+            names.push(name.clone());
+            collect_assigned_names(value, names);
+        }
+        Expr::Unary { operand, .. } => collect_assigned_names(operand, names),
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_assigned_names(arg, names);
+            }
+        }
+        Expr::Binary { left, right, .. } | Expr::Comparison { left, right, .. } => {
+            collect_assigned_names(left, names);
+            collect_assigned_names(right, names);
+        }
+        Expr::Conditional {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_assigned_names(condition, names);
+            for expression in then_branch {
+                collect_assigned_names(expression, names);
+            }
+            if let Some(else_branch) = else_branch {
+                for expression in else_branch {
+                    collect_assigned_names(expression, names);
+                }
+            }
+        }
+        Expr::Int(_) | Expr::Bool(_) | Expr::Variable(_) => {}
+    }
+}
+
+fn deduplicate_names(names: &mut Vec<String>) {
+    let mut unique = Vec::new();
+    for name in names.drain(..) {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    *names = unique;
+}
+fn compile_function_body<'ctx>(
+    context: &'ctx Context,
+    module: &Module<'ctx>,
+    compiled: CompiledFunction<'ctx>,
+    params: &[(String, crate::ast::Type)],
+    body: &[Stmt],
+    variable_names: &[String],
+    functions: &HashMap<String, CompiledFunction<'ctx>>,
+) {
+    let builder = context.create_builder();
+    let i32_type = context.i32_type();
+    let entry = context.append_basic_block(compiled.value, "entry");
+    builder.position_at_end(entry);
+
+    let mut variables = HashMap::new();
+    for name in variable_names {
+        let pointer = builder.build_alloca(i32_type, name).unwrap();
+        variables.insert(name.clone(), pointer);
+    }
+
+    for (index, name) in compiled.captures.iter().enumerate() {
+        let argument = compiled
+            .value
+            .get_nth_param(index as u32)
+            .unwrap()
+            .into_int_value();
+        builder.build_store(variables[name], argument).unwrap();
+    }
+    for (index, (name, _)) in params.iter().enumerate() {
+        let argument_index = compiled.captures.len() + index;
+        let argument = compiled
+            .value
+            .get_nth_param(argument_index as u32)
+            .unwrap()
+            .into_int_value();
+        builder.build_store(variables[name], argument).unwrap();
+    }
+
+    let mut result = i32_type.const_zero();
+    let mut returned = false;
+    for stmt in body {
+        match stmt {
+            Stmt::Expr(expression) => {
+                result = compile_expression(
+                    &builder,
+                    i32_type,
+                    expression,
+                    module,
+                    &mut variables,
+                    functions,
+                );
+            }
+            Stmt::Return(expression) => {
+                result = compile_expression(
+                    &builder,
+                    i32_type,
+                    expression,
+                    module,
+                    &mut variables,
+                    functions,
+                );
+                builder.build_return(Some(&result)).unwrap();
+                returned = true;
+                break;
+            }
+            Stmt::Function { .. } => {}
+        }
+    }
+    if !returned {
+        builder.build_return(Some(&result)).unwrap();
+    }
 }
 
 pub fn print_intermediate_code(module: &Module<'_>) {
     println!(
-            "Generated LLVM IR: {}",
-            module.print_to_string().to_string()
-        );
+        "Generated LLVM IR: {}",
+        module.print_to_string().to_string()
+    );
 }
 
-
-pub fn execute_jit(module: inkwell::module::Module, expression_count: usize) -> Vec<i32> {
-    // Placeholder for JIT execution logic
+pub fn execute_jit(module: inkwell::module::Module) -> Vec<i32> {
     println!("Executing JIT...");
 
-    // create a JIT execution engine
-    let execution_engine = module.create_jit_execution_engine(inkwell::OptimizationLevel::None).unwrap();
+    let mut expression_count = 0;
+    while module
+        .get_function(&format!("{ENTRYPOINT_FN_PREFIX}{expression_count}"))
+        .is_some()
+    {
+        expression_count += 1;
+    }
+
+    let execution_engine = module
+        .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+        .unwrap();
 
     let mut results = Vec::with_capacity(expression_count);
     for index in 0..expression_count {
@@ -86,12 +301,13 @@ pub fn execute_jit(module: inkwell::module::Module, expression_count: usize) -> 
     results
 }
 
-fn eval<'ctx>(
+fn compile_expression<'ctx>(
     builder: &Builder<'ctx>,
     i32_type: IntType<'ctx>,
     node: &TypedExpr,
     module: &Module<'ctx>,
     variables: &mut HashMap<String, PointerValue<'ctx>>,
+    functions: &HashMap<String, CompiledFunction<'ctx>>,
 ) -> IntValue<'ctx> {
     match &node.expr {
         Expr::Int(value) => i32_type.const_int(*value as u64, true),
@@ -104,13 +320,14 @@ fn eval<'ctx>(
                 .into_int_value()
         }
         Expr::Assignment { name, value } => {
-            let result = eval(builder, i32_type, value, module, variables);
+            let result = compile_expression(builder, i32_type, value, module, variables, functions);
             let pointer = variable_pointer(module, i32_type, variables, name);
             builder.build_store(pointer, result).unwrap();
             result
         }
         Expr::Unary { prefix, operand } => {
-            let value = eval(builder, i32_type, operand, module, variables);
+            let value =
+                compile_expression(builder, i32_type, operand, module, variables, functions);
             match prefix {
                 Prefix::Plus => value,
                 Prefix::Minus => value.const_neg(),
@@ -129,19 +346,39 @@ fn eval<'ctx>(
                 }
             }
         }
-        Expr::Binary { operator, left, right } => {
-            let left_value = eval(builder, i32_type, left, module, variables);
-            let right_value = eval(builder, i32_type, right, module, variables);
+        Expr::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            let left_value =
+                compile_expression(builder, i32_type, left, module, variables, functions);
+            let right_value =
+                compile_expression(builder, i32_type, right, module, variables, functions);
             match operator {
-                Operator::Plus => builder.build_int_add(left_value, right_value, "add_result").unwrap(),
-                Operator::Minus => builder.build_int_sub(left_value, right_value, "sub_result").unwrap(),
-                Operator::Multiply => builder.build_int_mul(left_value, right_value, "mul_result").unwrap(),
-                Operator::Divide => builder.build_int_signed_div(left_value, right_value, "div_result").unwrap(),
+                Operator::Plus => builder
+                    .build_int_add(left_value, right_value, "add_result")
+                    .unwrap(),
+                Operator::Minus => builder
+                    .build_int_sub(left_value, right_value, "sub_result")
+                    .unwrap(),
+                Operator::Multiply => builder
+                    .build_int_mul(left_value, right_value, "mul_result")
+                    .unwrap(),
+                Operator::Divide => builder
+                    .build_int_signed_div(left_value, right_value, "div_result")
+                    .unwrap(),
             }
         }
-        Expr::Comparison { operator, left, right } => {
-            let left_value = eval(builder, i32_type, left, module, variables);
-            let right_value = eval(builder, i32_type, right, module, variables);
+        Expr::Comparison {
+            operator,
+            left,
+            right,
+        } => {
+            let left_value =
+                compile_expression(builder, i32_type, left, module, variables, functions);
+            let right_value =
+                compile_expression(builder, i32_type, right, module, variables, functions);
             let predicate = match operator {
                 ComparisonOperator::LessThan => IntPredicate::SLT,
                 ComparisonOperator::LessThanOrEqual => IntPredicate::SLE,
@@ -157,15 +394,38 @@ fn eval<'ctx>(
                 .build_int_z_extend(comparison, i32_type, "comparison_result")
                 .unwrap()
         }
-            Expr::Call { function, .. } => {
-                panic!("Function calls are not supported by the compiler: {function}")
+        Expr::Call { function, args } => {
+            let compiled = functions
+                .get(function)
+                .unwrap_or_else(|| panic!("Undefined function in compiler: {function}"));
+            let mut argument_values = Vec::<BasicMetadataValueEnum<'ctx>>::new();
+            for capture in &compiled.captures {
+                let pointer = variable_pointer(module, i32_type, variables, capture);
+                let value = builder
+                    .build_load(i32_type, pointer, "load_capture")
+                    .unwrap()
+                    .into_int_value();
+                argument_values.push(value.into());
             }
+            for arg in args {
+                let value =
+                    compile_expression(builder, i32_type, arg, module, variables, functions);
+                argument_values.push(value.into());
+            }
+            builder
+                .build_call(compiled.value, &argument_values, "function_call")
+                .unwrap()
+                .try_as_basic_value()
+                .unwrap_basic()
+                .into_int_value()
+        }
         Expr::Conditional {
             condition,
             then_branch,
             else_branch,
         } => {
-            let condition_value = eval(builder, i32_type, condition, module, variables);
+            let condition_value =
+                compile_expression(builder, i32_type, condition, module, variables, functions);
             let condition = builder
                 .build_int_compare(
                     IntPredicate::NE,
@@ -177,20 +437,23 @@ fn eval<'ctx>(
             let function = builder.get_insert_block().unwrap().get_parent().unwrap();
             let then_block = module.get_context().append_basic_block(function, "if_then");
             let else_block = module.get_context().append_basic_block(function, "if_else");
-            let merge_block = module.get_context().append_basic_block(function, "if_merge");
+            let merge_block = module
+                .get_context()
+                .append_basic_block(function, "if_merge");
             builder
                 .build_conditional_branch(condition, then_block, else_block)
                 .unwrap();
 
             builder.position_at_end(then_block);
-            let then_value = eval_block(builder, i32_type, then_branch, module, variables);
+            let then_value =
+                compile_expression_block(builder, i32_type, then_branch, module, variables, functions);
             let then_exit = builder.get_insert_block().unwrap();
             builder.build_unconditional_branch(merge_block).unwrap();
 
             builder.position_at_end(else_block);
             let else_value = else_branch
                 .as_ref()
-                .map(|nodes| eval_block(builder, i32_type, nodes, module, variables))
+                .map(|nodes| compile_expression_block(builder, i32_type, nodes, module, variables, functions))
                 .unwrap_or_else(|| i32_type.const_zero());
             let else_exit = builder.get_insert_block().unwrap();
             builder.build_unconditional_branch(merge_block).unwrap();
@@ -203,15 +466,16 @@ fn eval<'ctx>(
     }
 }
 
-fn eval_block<'ctx>(
+fn compile_expression_block<'ctx>(
     builder: &Builder<'ctx>,
     i32_type: IntType<'ctx>,
     nodes: &[TypedExpr],
     module: &Module<'ctx>,
     variables: &mut HashMap<String, PointerValue<'ctx>>,
+    functions: &HashMap<String, CompiledFunction<'ctx>>,
 ) -> IntValue<'ctx> {
     nodes.iter().fold(i32_type.const_zero(), |_, node| {
-        eval(builder, i32_type, node, module, variables)
+        compile_expression(builder, i32_type, node, module, variables, functions)
     })
 }
 
