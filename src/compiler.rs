@@ -193,6 +193,12 @@ fn collect_assigned_names(expression: &TypedExpr, names: &mut Vec<String>) {
                 }
             }
         }
+        Expr::WhileLoop { condition, body } | Expr::DoWhileLoop { condition, body } => {
+            collect_assigned_names(condition, names);
+            for expression in body {
+                collect_assigned_names(expression, names);
+            }
+        }
         Expr::Int(_) | Expr::Bool(_) | Expr::Variable(_) => {}
     }
 }
@@ -478,6 +484,68 @@ fn compile_expression<'ctx>(
             let result = builder.build_phi(i32_type, "if_result").unwrap();
             result.add_incoming(&[(&then_value, then_exit), (&else_value, else_exit)]);
             result.as_basic_value().into_int_value()
+        }
+        Expr::WhileLoop { condition, body } => {
+            let function = builder.get_insert_block().unwrap().get_parent().unwrap();
+            let condition_block = module
+                .get_context()
+                .append_basic_block(function, "while_condition");
+            let body_block = module.get_context().append_basic_block(function, "while_body");
+            let exit_block = module.get_context().append_basic_block(function, "while_exit");
+            builder.build_unconditional_branch(condition_block).unwrap();
+
+            builder.position_at_end(condition_block);
+            let condition_value =
+                compile_expression(builder, i32_type, condition, module, variables, functions);
+            let condition_value = builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    condition_value,
+                    i32_type.const_zero(),
+                    "while_test",
+                )
+                .unwrap();
+            builder
+                .build_conditional_branch(condition_value, body_block, exit_block)
+                .unwrap();
+
+            builder.position_at_end(body_block);
+            compile_expression_block(builder, i32_type, body, module, variables, functions);
+            builder.build_unconditional_branch(condition_block).unwrap();
+            builder.position_at_end(exit_block);
+            i32_type.const_zero()
+        }
+        Expr::DoWhileLoop { body, condition } => {
+            let function = builder.get_insert_block().unwrap().get_parent().unwrap();
+            let body_block = module.get_context().append_basic_block(function, "do_while_body");
+            let condition_block = module
+                .get_context()
+                .append_basic_block(function, "do_while_condition");
+            let exit_block = module
+                .get_context()
+                .append_basic_block(function, "do_while_exit");
+            builder.build_unconditional_branch(body_block).unwrap();
+
+            builder.position_at_end(body_block);
+            compile_expression_block(builder, i32_type, body, module, variables, functions);
+            builder.build_unconditional_branch(condition_block).unwrap();
+
+            builder.position_at_end(condition_block);
+            let condition_value =
+                compile_expression(builder, i32_type, condition, module, variables, functions);
+            let condition_value = builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    condition_value,
+                    i32_type.const_zero(),
+                    "do_while_test",
+                )
+                .unwrap();
+            builder
+                .build_conditional_branch(condition_value, body_block, exit_block)
+                .unwrap();
+            builder.position_at_end(exit_block);
+            i32_type.const_zero()
         }
     }
 }

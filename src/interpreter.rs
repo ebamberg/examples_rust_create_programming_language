@@ -125,6 +125,25 @@ pub fn eval_expressions<'program>(node: &TypedExpr, scope: &mut Scope<'program>)
                 })
                 .unwrap_or(0)
         }
+        Expr::WhileLoop { condition, body } => {
+            while eval_expressions(condition, scope) != 0 {
+                for expression in body {
+                    eval_expressions(expression, scope);
+                }
+            }
+            0
+        }
+        Expr::DoWhileLoop { body, condition } => {
+            loop {
+                for expression in body {
+                    eval_expressions(expression, scope);
+                }
+                if eval_expressions(condition, scope) == 0 {
+                    break;
+                }
+            }
+            0
+        }
         Expr::Call { function, args } => {
             let function_def = *scope
                 .functions

@@ -12,12 +12,12 @@
 
 WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 
-Program = _{ SOI ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ EOI }
+Program = _{ SOI ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ WHITESPACE* ~ EOI }
 // Statements
 Stmt = _{ Function | SimpleStmt }
 SimpleStmt = _{ (Return | Assignment | Expr) }
 
-Expr = { Conditional | Comparison }
+Expr = { Conditional | WhileLoop | DoWhileLoop | Comparison }
 Comparison = { Additive ~ (CompOp ~ Additive)* }
 Additive = { Multiplicative ~ ((AddOperator ~ Multiplicative)*) }
 Multiplicative = { UnaryExpr ~ ((MulOperator ~ UnaryExpr)*) }
@@ -37,14 +37,16 @@ Int = @{ ASCII_DIGIT+ }
 Bool = { "true" | "false" }
 
 Type = { IntTypeIdent | BoolTypeIdent }
+ReturnType = { IntTypeIdent | BoolTypeIdent | VoidTypeIdent }
 IntTypeIdent = { "int" }
 BoolTypeIdent = { "bool" }
+VoidTypeIdent = { "void" | "Void" }
 
 
 /* ----------------------------------------------------------------
  *                             KEYWORDS
  * ---------------------------------------------------------------- */
-KEYWORD = @{ "let" | "fn" | "if" | "else" | "while" | "true" | "false" | "return" }
+KEYWORD = @{ "let" | "fn" | "if" | "else" | "while" | "do" | "true" | "false" | "return" }
 CompOp = { "<=" | ">=" | "<" | ">" | "==" | "!=" }
 
 
@@ -57,7 +59,7 @@ Identifier = @{ !KEYWORD ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 Assignment = { "let" ~ Identifier ~ (":" ~ Type)? ~ "=" ~ Expr } // Example: let x = 42
 
 // function definition
-Function = { "fn" ~ Identifier ~ "(" ~ Params? ~ ")" ~ ("->" ~ Type)? ~ Block }  // Example: fn add(a, b) { return a + b; }
+Function = { "fn" ~ Identifier ~ "(" ~ Params? ~ ")" ~ ("->" ~ ReturnType)? ~ Block }  // Example: fn add(a, b) { return a + b; }
 Params = _{ TypedParam ~ ("," ~ TypedParam)* }
 TypedParam = _{Identifier ~ ":" ~ Type}
 
@@ -70,7 +72,8 @@ Return = { "return" ~ Expr } // Example: return x + 1
  * ---------------------------------------------------------------- */
 
 Conditional = { "if" ~ "(" ~ Expr ~ ")" ~ Block ~ ("else" ~ Block)? }
-// WhileLoop = { "while" ~ "(" ~ Expr ~ ")" ~ Block }
+WhileLoop = { "while" ~ "(" ~ Expr ~ ")" ~ Block }
+DoWhileLoop = { "do" ~ Block ~ "while" ~ "(" ~ Expr ~ ")" }
 // Block of statements
 Block = { "{" ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ "}" }
 

@@ -1,21 +1,18 @@
-
-fn domath(a: int, b: int) -> int {
-    fn add(a: int, b: int) -> int { 
-        return a + b;
+fn calculate(limit: int) -> int {
+    fn sum_to(current: int, total: int) -> int {
+        if (current == 0) {
+            total
+        } else {
+            sum_to(current - 1, total + current)
+        };
     };
-    return add(a,b);
+    return sum_to(limit, 0);
 };
 
-domath(5,3);
-
-let a=-10;
-
-
-if ( a==10) {
-    let b=2;
-} else {
-    let b=4;
+let limit = 5;
+let result = calculate(limit);
+let counter = 0;
+while (counter < result) {
+    let counter = counter + 1;
 };
-b;
-
-
+counter;

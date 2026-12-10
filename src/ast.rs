@@ -6,6 +6,7 @@ use pest::error::Error;
 pub enum Type {        
     Int,
     Bool,
+    Void,
     Function { param_types: Vec<Type>, return_type: Box<Type> },
     Unknown,
 }
@@ -100,6 +101,14 @@ pub enum Expr {
         then_branch: Vec<TypedExpr>,
         else_branch: Option<Vec<TypedExpr>>,
     },
+    WhileLoop {
+        condition: Box<TypedExpr>,
+        body: Vec<TypedExpr>,
+    },
+    DoWhileLoop {
+        body: Vec<TypedExpr>,
+        condition: Box<TypedExpr>,
+    },
 }
 
 pub fn from_parsed_program(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<Stmt>, Error<Rule>> {
@@ -156,6 +165,7 @@ fn type_from_pair(pair: pest::iterators::Pair<Rule>) -> Type {
     match inner.next().map(|child| child.as_rule()) {
         Some(Rule::IntTypeIdent) => Type::Int,
         Some(Rule::BoolTypeIdent) => Type::Bool,
+        Some(Rule::VoidTypeIdent) => Type::Void,
         other => panic!("Unknown type in function definition: {other:?}"),
     }
 }
@@ -166,7 +176,7 @@ fn function_to_ast(pair: pest::iterators::Pair<Rule>) -> Stmt {
 
     // Parameters are stored directly as `(name, type)` tuples.
     let mut params = Vec::new();
-    let mut return_type = Type::Unknown;
+    let mut return_type = Type::Void;
     let mut body = None;
 
     while let Some(child) = inner.next() {
@@ -186,7 +196,7 @@ fn function_to_ast(pair: pest::iterators::Pair<Rule>) -> Stmt {
                     type_from_pair(type_pair),
                 ));
             }
-            Rule::Type => {
+            Rule::ReturnType => {
                 // If it was not consumed as a parameter type, this is the
                 // function's return type.
                 return_type = type_from_pair(child);
@@ -225,11 +235,20 @@ fn block_to_stmts(pair: pest::iterators::Pair<Rule>) -> Vec<Stmt> {
 fn assignment_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
     let mut inner = pair.into_inner();
     let name = inner.next().unwrap().as_str().to_owned();
-    let value = expr_to_ast(inner.next().unwrap());
-    TypedExpr::unknown(Expr::Assignment {
-        name,
-        value: Box::new(value),
-    })
+    let first_child = inner.next().unwrap();
+    let (annotation, initializer) = match first_child.as_rule() {
+        Rule::Type => (type_from_pair(first_child), inner.next().unwrap()),
+        _ => (Type::Unknown, first_child),
+    };
+    // Keep an explicit annotation on the expression so type checking can validate it.
+    let value = expr_to_ast(initializer);
+    TypedExpr::new(
+        Expr::Assignment {
+            name,
+            value: Box::new(value),
+        },
+        annotation,
+    )
 }
 
 fn expr_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
@@ -240,6 +259,8 @@ fn expr_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
         Rule::Multiplicative => multiplicative_to_ast(pair),
         Rule::UnaryExpr => unary_expr_to_ast(pair),
         Rule::Conditional => conditional_to_ast(pair),
+        Rule::WhileLoop => while_loop_to_ast(pair),
+        Rule::DoWhileLoop => do_while_loop_to_ast(pair),
         Rule::Primary => primary_to_ast(pair),
         Rule::Int => int_to_ast(pair),
         Rule::Bool => bool_to_ast(pair),
@@ -289,12 +310,34 @@ fn conditional_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
     })
 }
 
+fn while_loop_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
+    let mut inner = pair.into_inner();
+    let condition = expr_to_ast(inner.next().unwrap());
+    let body = block_to_ast(inner.next().unwrap());
+    TypedExpr::unknown(Expr::WhileLoop {
+        condition: Box::new(condition),
+        body,
+    })
+}
+
+fn do_while_loop_to_ast(pair: pest::iterators::Pair<Rule>) -> TypedExpr {
+    let mut inner = pair.into_inner();
+    let body = block_to_ast(inner.next().unwrap());
+    let condition = expr_to_ast(inner.next().unwrap());
+    TypedExpr::unknown(Expr::DoWhileLoop {
+        body,
+        condition: Box::new(condition),
+    })
+}
+
 fn block_to_ast(pair: pest::iterators::Pair<Rule>) -> Vec<TypedExpr> {
     pair.into_inner()
         .map(|pair| match pair.as_rule() {
             Rule::Expr => expr_to_ast(pair),
             Rule::Assignment => assignment_to_ast(pair),
             Rule::Conditional => conditional_to_ast(pair),
+            Rule::WhileLoop => while_loop_to_ast(pair),
+            Rule::DoWhileLoop => do_while_loop_to_ast(pair),
             rule => panic!("Unexpected statement in block: {rule:?}"),
         })
         .collect()
@@ -510,6 +553,22 @@ fn print_node(node: &TypedExpr, node_prefix: &str, is_last: bool) {
                     print_node(node, &child_prefix, true);
                 }
             }
+        }
+        Expr::WhileLoop { condition, body } => {
+            println!("{node_prefix}{branch}WhileLoop");
+            let child_prefix = format!("{node_prefix}{}   ", if is_last { "    " } else { "|" });
+            print_node(condition, &child_prefix, false);
+            for (index, node) in body.iter().enumerate() {
+                print_node(node, &child_prefix, index == body.len() - 1);
+            }
+        }
+        Expr::DoWhileLoop { body, condition } => {
+            println!("{node_prefix}{branch}DoWhileLoop");
+            let child_prefix = format!("{node_prefix}{}   ", if is_last { "    " } else { "|" });
+            for (index, node) in body.iter().enumerate() {
+                print_node(node, &child_prefix, index == body.len());
+            }
+            print_node(condition, &child_prefix, true);
         }
     }
 }

@@ -51,6 +51,52 @@ fn function_definition_is_converted_to_ast() {
 }
 
 #[test]
+fn function_return_type_defaults_to_void_and_accepts_explicit_void() {
+    let parsed = parse_source(
+        "fn implicit() {}; fn explicit_lower() -> void {}; fn explicit_upper() -> Void {}",
+    )
+    .expect("void return annotations should parse");
+    let mut program = from_parsed_program(parsed).expect("function AST should be created");
+
+    for statement in &program {
+        let Stmt::Function { return_type, .. } = statement else {
+            panic!("expected a function declaration");
+        };
+        assert_eq!(*return_type, crate::ast::Type::Void);
+    }
+    crate::typecheck::typecheck(&mut program).expect("void-returning functions should typecheck");
+}
+
+#[test]
+fn function_return_expressions_must_match_the_declared_type() {
+    for source in [
+        "fn wrong() -> int { return true; }",
+        "fn inferred_void() { return 1; }",
+        "fn wrong_implicit() -> int { true; }",
+        "fn missing_result() -> int {}",
+    ] {
+        let parsed = parse_source(source).expect("function source should parse");
+        let mut program = from_parsed_program(parsed).expect("function AST should be created");
+        assert!(
+            crate::typecheck::typecheck(&mut program).is_err(),
+            "incompatible return should fail for {source}"
+        );
+    }
+}
+
+#[test]
+fn variable_type_annotations_are_parsed_and_checked() {
+    let parsed = parse_source("let count: int=7; let enabled: bool=true")
+        .expect("annotated variables should parse");
+    let mut program = from_parsed_program(parsed).expect("annotated variable AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("matching annotations should typecheck");
+
+    let parsed = parse_source("let count: int=true").expect("annotated variable should parse");
+    let mut program = from_parsed_program(parsed).expect("annotated variable AST should be created");
+    assert!(crate::typecheck::typecheck(&mut program).is_err());
+}
+
+#[test]
 fn interpreter_executes_a_parsed_function_call() {
     let parsed = parse_source(
         "fn add(left: int, right: int) -> int { return left + right; }; add(5, 3);",
@@ -283,6 +329,29 @@ fn conditional_executes_the_matching_block_with_or_without_else() {
 
     assert_eq!(with_else, [3, 7]);
     assert_eq!(without_else, [3, 0]);
+}
+
+#[test]
+fn while_and_do_while_execute_in_interpreter_and_jit() {
+    let programs = [
+        "let x=0; while (x<5) { let x=x+1; }; x",
+        "let x=0; do { let x=x+1; } while (x<5); x",
+    ];
+
+    for source in programs {
+        let parsed = parse_source(source).expect("loop program should parse");
+        let mut program = from_parsed_program(parsed).expect("loop AST should be created");
+        crate::typecheck::typecheck(&mut program).expect("loop program should typecheck");
+        let Stmt::Expr(loop_expression) = &program[1] else {
+            panic!("expected a loop expression");
+        };
+        assert_eq!(loop_expression.ty, crate::ast::Type::Void);
+        assert_eq!(interpreter::eval_program(&program), [0, 0, 5]);
+
+        let context = compiler::new_compiler_context();
+        let module = compiler::compile(&context, program);
+        assert_eq!(compiler::execute_jit(module), [0, 0, 5]);
+    }
 }
 
 #[test]

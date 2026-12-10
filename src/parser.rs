@@ -96,6 +96,11 @@ mod tests {
     }
 
     #[test]
+    fn parses_trailing_whitespace_and_blank_lines() {
+        assert!(parse_source("1;\n\n   \t\n\n").is_ok());
+    }
+
+    #[test]
     fn parses_positive_unary_integer() {
         assert_parse_tree(
             "+1",

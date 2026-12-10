@@ -30,6 +30,7 @@ fn unify (t1: Type, t2: Type) -> Result<Type, TypeCheckError> {
     match (&t1, &t2) {
         (Type::Int, Type::Int) => Ok(Type::Int),
         (Type::Bool, Type::Bool) => Ok(Type::Bool),
+        (Type::Void, Type::Void) => Ok(Type::Void),
         (Type::Unknown, t) | (t, Type::Unknown) => Ok((*t).clone()), // If one type is unknown, we can unify it with the other type
         _ => Err(TypeCheckError::mismatch(t1, t2)),
     }
@@ -58,8 +59,21 @@ pub fn typecheck(ast: &mut Vec<Stmt>) -> Result<(), TypeCheckError> {
 }
 
 fn typecheck_statement(stmt: &mut Stmt, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
+    typecheck_statement_with_return_type(stmt, symbol_table, None)
+}
+
+fn typecheck_statement_with_return_type(
+    stmt: &mut Stmt,
+    symbol_table: &mut SymbolTable,
+    expected_return_type: Option<&Type>,
+) -> Result<(), TypeCheckError> {
     match stmt {
-        Stmt::Function { params, body, .. } => {
+        Stmt::Function {
+            params,
+            return_type,
+            body,
+            ..
+        } => {
             let mut local_symbols = symbol_table.clone();
             for (name, ty) in params {
                 local_symbols.insert(name.clone(), ty.clone());
@@ -76,11 +90,33 @@ fn typecheck_statement(stmt: &mut Stmt, symbol_table: &mut SymbolTable) -> Resul
                     );
                 }
             }
-            for stmt in body {
-                typecheck_statement(stmt, &mut local_symbols)?;
+            for stmt in body.iter_mut() {
+                typecheck_statement_with_return_type(
+                    stmt,
+                    &mut local_symbols,
+                    Some(return_type),
+                )?;
+            }
+
+            if !body.iter().any(|stmt| matches!(stmt, Stmt::Return(_))) {
+                let result_type = body
+                    .iter()
+                    .rev()
+                    .find_map(|stmt| match stmt {
+                        Stmt::Expr(expr) => Some(expr.ty.clone()),
+                        Stmt::Function { .. } | Stmt::Return(_) => None,
+                    })
+                    .unwrap_or(Type::Void);
+                unify(return_type.clone(), result_type)?;
             }
         }
-        Stmt::Return(expr) | Stmt::Expr(expr) => typecheck_stmt(expr, symbol_table)?,
+        Stmt::Return(expr) => {
+            typecheck_stmt(expr, symbol_table)?;
+            if let Some(expected_return_type) = expected_return_type {
+                unify(expected_return_type.clone(), expr.ty.clone())?;
+            }
+        }
+        Stmt::Expr(expr) => typecheck_stmt(expr, symbol_table)?,
     }
     Ok(())
 }
@@ -97,8 +133,16 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             }
         }
         Expr::Assignment { name, value } => {
+            let annotation = if expr.ty == Type::Unknown {
+                None
+            } else {
+                Some(expr.ty.clone())
+            };
             typecheck_stmt(value, symbol_table)?;
-            let value_type = value.ty.clone();
+            let value_type = match annotation {
+                Some(annotation) => unify(annotation, value.ty.clone())?,
+                None => value.ty.clone(),
+            };
             if let Some(var_type) = symbol_table.get(name) {
                 unify(var_type.clone(), value_type.clone())?;
             } else {
@@ -180,6 +224,19 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             }
 
             expr.ty = result_type;
+        }
+        Expr::WhileLoop { condition, body } | Expr::DoWhileLoop { condition, body } => {
+            typecheck_stmt(condition, symbol_table)?;
+            if condition.ty != Type::Bool {
+                return Err(TypeCheckError::new(format!(
+                    "Loop condition must be a boolean, but got {:?}",
+                    condition.ty
+                )));
+            }
+            for statement in body {
+                typecheck_stmt(statement, symbol_table)?;
+            }
+            expr.ty = Type::Void;
         }
         Expr::Call { function, args } => {
             // Implementation for function calls
