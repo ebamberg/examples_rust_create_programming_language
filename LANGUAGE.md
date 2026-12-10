@@ -34,7 +34,7 @@ fn inferred_void() {};
 
 Functions can be nested and called by name. Calls use parentheses and comma-separated arguments, for example `add(2, 3)`. `return` must be followed by an expression; a bare `return;` is not part of the current syntax.
 
-The type checker verifies explicit `return` expressions and the final implicit expression against the declared or default return type. It does not perform path-sensitive return analysis.
+The type checker verifies explicit `return` expressions and the final implicit expression against the declared or default return type. If that final expression is an `if/else`, each branch is checked against the function type. This is not a general analysis of every possible path through loops and conditionals.
 
 ## Expressions
 

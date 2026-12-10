@@ -99,26 +99,56 @@ fn typecheck_statement_with_return_type(
             }
 
             if !body.iter().any(|stmt| matches!(stmt, Stmt::Return(_))) {
-                let result_type = body
+                let result = body
                     .iter()
                     .rev()
                     .find_map(|stmt| match stmt {
-                        Stmt::Expr(expr) => Some(expr.ty.clone()),
+                        Stmt::Expr(expr) => Some(expr),
                         Stmt::Function { .. } | Stmt::Return(_) => None,
-                    })
-                    .unwrap_or(Type::Void);
-                unify(return_type.clone(), result_type)?;
+                    });
+                if let Some(result) = result {
+                    check_function_result(result, return_type)?;
+                } else {
+                    unify(return_type.clone(), Type::Void)?;
+                }
             }
         }
         Stmt::Return(expr) => {
             typecheck_stmt(expr, symbol_table)?;
             if let Some(expected_return_type) = expected_return_type {
-                unify(expected_return_type.clone(), expr.ty.clone())?;
+                check_function_result(expr, expected_return_type)?;
             }
         }
         Stmt::Expr(expr) => typecheck_stmt(expr, symbol_table)?,
     }
     Ok(())
+}
+
+fn check_function_result(expr: &TypedExpr, expected_type: &Type) -> Result<(), TypeCheckError> {
+    if let Expr::Conditional {
+        then_branch,
+        else_branch,
+        ..
+    } = &expr.expr
+    {
+        check_branch_result(then_branch, expected_type)?;
+        if let Some(else_branch) = else_branch {
+            check_branch_result(else_branch, expected_type)?;
+        }
+        return Ok(());
+    }
+
+    unify(expected_type.clone(), expr.ty.clone()).map(|_| ())
+}
+
+fn check_branch_result(
+    branch: &[TypedExpr],
+    expected_type: &Type,
+) -> Result<(), TypeCheckError> {
+    match branch.last() {
+        Some(result) => check_function_result(result, expected_type),
+        None => unify(expected_type.clone(), Type::Int).map(|_| ()),
+    }
 }
 
 fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {

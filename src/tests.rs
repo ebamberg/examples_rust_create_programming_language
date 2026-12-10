@@ -85,6 +85,24 @@ fn function_return_expressions_must_match_the_declared_type() {
 }
 
 #[test]
+fn function_conditional_branches_must_match_the_declared_type() {
+    let parsed = parse_source(
+        "fn choose(flag: bool) -> int { if (flag) { 1 } else { 2 }; }",
+    )
+    .expect("function with matching branches should parse");
+    let mut program = from_parsed_program(parsed).expect("function AST should be created");
+    crate::typecheck::typecheck(&mut program)
+        .expect("matching conditional branches should typecheck");
+
+    let parsed = parse_source(
+        "fn choose(flag: bool) -> int { if (flag) { true } else { false }; }",
+    )
+    .expect("function with mismatched branches should parse");
+    let mut program = from_parsed_program(parsed).expect("function AST should be created");
+    assert!(crate::typecheck::typecheck(&mut program).is_err());
+}
+
+#[test]
 fn variable_type_annotations_are_parsed_and_checked() {
     let parsed = parse_source("let count: int=7; let enabled: bool=true")
         .expect("annotated variables should parse");
