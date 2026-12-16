@@ -1,0 +1,347 @@
+use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
+use crate::parser::Rule;
+use pest::{error::Error, iterators::Pair};
+
+pub fn from_parsed_program(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<Stmt>, Error<Rule>> {
+    let mut visitor = AstBuilder;
+    let mut statements = Vec::new();
+
+    for pair in pairs {
+        match pair.as_rule() {
+            Rule::EOI => {}
+            _ => statements.push(visitor.visit_statement(pair)?),
+        }
+    }
+
+    Ok(statements)
+}
+
+pub fn from_parsed_pairs(
+    pairs: pest::iterators::Pairs<Rule>,
+) -> Result<Vec<TypedExpr>, Error<Rule>> {
+    let mut visitor = AstBuilder;
+    let mut expressions = Vec::new();
+
+    for pair in pairs {
+        match pair.as_rule() {
+            Rule::Expr | Rule::Assignment | Rule::Conditional => {
+                expressions.push(visitor.visit_expression(pair));
+            }
+            Rule::EOI => {}
+            rule => {
+                return Err(Error::new_from_span(
+                    pest::error::ErrorVariant::CustomError {
+                        message: format!("Unexpected rule: {rule:?}"),
+                    },
+                    pair.as_span(),
+                ));
+            }
+        }
+    }
+
+    Ok(expressions)
+}
+
+trait ParseTreeVisitor {
+    fn visit_statement(&mut self, pair: Pair<Rule>) -> Result<Stmt, Error<Rule>> {
+        match pair.as_rule() {
+            Rule::Function => Ok(self.visit_function(pair)),
+            Rule::Return => Ok(self.visit_return(pair)),
+            Rule::Expr => Ok(Stmt::Expr(self.visit_expression(pair))),
+            Rule::Assignment | Rule::Conditional => Ok(Stmt::Expr(self.visit_expression(pair))),
+            rule => Err(Error::new_from_span(
+                pest::error::ErrorVariant::CustomError {
+                    message: format!("Unexpected rule: {rule:?}"),
+                },
+                pair.as_span(),
+            )),
+        }
+    }
+
+    fn visit_expression(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        match pair.as_rule() {
+            Rule::Expr => self.visit_expression(pair.into_inner().next().unwrap()),
+            Rule::Assignment => self.visit_assignment(pair),
+            Rule::Comparison => self.visit_comparison(pair),
+            Rule::Additive => self.visit_additive(pair),
+            Rule::Multiplicative => self.visit_multiplicative(pair),
+            Rule::UnaryExpr => self.visit_unary(pair),
+            Rule::Conditional => self.visit_conditional(pair),
+            Rule::WhileLoop => self.visit_while_loop(pair),
+            Rule::DoWhileLoop => self.visit_do_while_loop(pair),
+            Rule::Primary => self.visit_primary(pair),
+            Rule::Int => self.visit_int(pair),
+            Rule::Bool => self.visit_bool(pair),
+            unknown => panic!("Unknown expression: {unknown:?}"),
+        }
+    }
+
+    fn visit_function(&mut self, pair: Pair<Rule>) -> Stmt;
+    fn visit_return(&mut self, pair: Pair<Rule>) -> Stmt;
+    fn visit_assignment(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_conditional(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_do_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_comparison(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_additive(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_multiplicative(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_primary(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_unary(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_int(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_bool(&mut self, pair: Pair<Rule>) -> TypedExpr;
+}
+
+struct AstBuilder;
+
+impl AstBuilder {
+    fn visit_function_block(&mut self, pair: Pair<Rule>) -> Vec<Stmt> {
+        pair.into_inner()
+            .map(|pair| {
+                self.visit_statement(pair)
+                    .expect("function block should contain a statement")
+            })
+            .collect()
+    }
+
+    fn visit_expression_block(&mut self, pair: Pair<Rule>) -> Vec<TypedExpr> {
+        pair.into_inner()
+            .map(|pair| self.visit_expression(pair))
+            .collect()
+    }
+
+    fn visit_type(&self, pair: Pair<Rule>) -> Type {
+        match pair.into_inner().next().map(|child| child.as_rule()) {
+            Some(Rule::IntTypeIdent) => Type::Int,
+            Some(Rule::BoolTypeIdent) => Type::Bool,
+            Some(Rule::VoidTypeIdent) => Type::Void,
+            other => panic!("Unknown type in function definition: {other:?}"),
+        }
+    }
+
+    fn visit_operator(&self, pair: Pair<Rule>) -> Operator {
+        match pair.as_str() {
+            "+" => Operator::Plus,
+            "-" => Operator::Minus,
+            "*" => Operator::Multiply,
+            "/" => Operator::Divide,
+            unknown => panic!("Unknown operator: {unknown}"),
+        }
+    }
+
+    fn visit_prefix(&self, pair: Pair<Rule>) -> Prefix {
+        match pair.as_str() {
+            "+" => Prefix::Plus,
+            "-" => Prefix::Minus,
+            "!" => Prefix::Not,
+            unknown => panic!("Unknown prefix: {unknown}"),
+        }
+    }
+}
+
+impl ParseTreeVisitor for AstBuilder {
+    fn visit_function(&mut self, pair: Pair<Rule>) -> Stmt {
+        let mut inner = pair.into_inner();
+        let name = inner.next().unwrap().as_str().to_owned();
+        let mut params = Vec::new();
+        let mut return_type = Type::Void;
+        let mut body = None;
+
+        while let Some(child) = inner.next() {
+            match child.as_rule() {
+                Rule::Identifier => {
+                    let type_pair = inner
+                        .next()
+                        .expect("parameter identifier must be followed by a type");
+                    assert_eq!(type_pair.as_rule(), Rule::Type);
+                    params.push((child.as_str().to_owned(), self.visit_type(type_pair)));
+                }
+                Rule::ReturnType => return_type = self.visit_type(child),
+                Rule::Block => body = Some(self.visit_function_block(child)),
+                rule => panic!("Unexpected child in function definition: {rule:?}"),
+            }
+        }
+
+        Stmt::Function {
+            name,
+            params,
+            return_type,
+            body: body.expect("function definition should contain a block"),
+        }
+    }
+
+    fn visit_return(&mut self, pair: Pair<Rule>) -> Stmt {
+        Stmt::Return(self.visit_expression(pair.into_inner().next().unwrap()))
+    }
+
+    fn visit_assignment(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let name = inner.next().unwrap().as_str().to_owned();
+        let first_child = inner.next().unwrap();
+        let (annotation, initializer) = match first_child.as_rule() {
+            Rule::Type => (self.visit_type(first_child), inner.next().unwrap()),
+            _ => (Type::Unknown, first_child),
+        };
+
+        TypedExpr::new(
+            Expr::Assignment {
+                name,
+                value: Box::new(self.visit_expression(initializer)),
+            },
+            annotation,
+        )
+    }
+
+    fn visit_conditional(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let condition = self.visit_expression(inner.next().unwrap());
+        let then_branch = self.visit_expression_block(inner.next().unwrap());
+        let else_branch = inner.next().map(|block| self.visit_expression_block(block));
+
+        TypedExpr::unknown(Expr::Conditional {
+            condition: Box::new(condition),
+            then_branch,
+            else_branch,
+        })
+    }
+
+    fn visit_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let condition = self.visit_expression(inner.next().unwrap());
+        let body = self.visit_expression_block(inner.next().unwrap());
+        TypedExpr::unknown(Expr::WhileLoop {
+            condition: Box::new(condition),
+            body,
+        })
+    }
+
+    fn visit_do_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let body = self.visit_expression_block(inner.next().unwrap());
+        let condition = self.visit_expression(inner.next().unwrap());
+        TypedExpr::unknown(Expr::DoWhileLoop {
+            body,
+            condition: Box::new(condition),
+        })
+    }
+
+    fn visit_comparison(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let mut left = self.visit_additive(inner.next().unwrap());
+
+        while let Some(operator_pair) = inner.next() {
+            let operator = match operator_pair.as_str() {
+                "<" => ComparisonOperator::LessThan,
+                "<=" => ComparisonOperator::LessThanOrEqual,
+                ">" => ComparisonOperator::GreaterThan,
+                ">=" => ComparisonOperator::GreaterThanOrEqual,
+                "==" => ComparisonOperator::Equal,
+                "!=" => ComparisonOperator::NotEqual,
+                unknown => panic!("Unknown comparison operator: {unknown}"),
+            };
+            let right = self.visit_additive(inner.next().unwrap());
+            left = TypedExpr::unknown(Expr::Comparison {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
+        }
+
+        left
+    }
+
+    fn visit_additive(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let mut left = self.visit_multiplicative(inner.next().unwrap());
+
+        while let Some(operator_pair) = inner.next() {
+            let operator = self.visit_operator(operator_pair);
+            let right = self.visit_multiplicative(inner.next().unwrap());
+            left = TypedExpr::unknown(Expr::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
+        }
+
+        left
+    }
+
+    fn visit_multiplicative(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let mut left = self.visit_unary(inner.next().unwrap());
+
+        while let Some(operator_pair) = inner.next() {
+            let operator = self.visit_operator(operator_pair);
+            let right = self.visit_unary(inner.next().unwrap());
+            left = TypedExpr::unknown(Expr::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            });
+        }
+
+        left
+    }
+
+    fn visit_primary(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        match pair.as_rule() {
+            Rule::Primary => {
+                let first = pair.into_inner().next().unwrap();
+                match first.as_rule() {
+                    Rule::Int => self.visit_int(first),
+                    Rule::Bool => self.visit_bool(first),
+                    Rule::Literal => self.visit_primary(first),
+                    Rule::Identifier => {
+                        TypedExpr::unknown(Expr::Variable(first.as_str().to_owned()))
+                    }
+                    Rule::Expr => self.visit_expression(first),
+                    unknown => panic!("Unknown primary: {unknown:?}"),
+                }
+            }
+            Rule::Literal => self.visit_expression(pair.into_inner().next().unwrap()),
+            Rule::Int => self.visit_int(pair),
+            Rule::Bool => self.visit_bool(pair),
+            Rule::Expr => self.visit_expression(pair),
+            unknown => panic!("Unknown primary: {unknown:?}"),
+        }
+    }
+
+    fn visit_unary(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = pair.into_inner();
+        let first = inner.next().unwrap();
+        let (prefix, primary) = if first.as_rule() == Rule::Prefix {
+            (Some(self.visit_prefix(first)), inner.next().unwrap())
+        } else {
+            (None, first)
+        };
+
+        let mut expression = self.visit_primary(primary);
+        for call_args in inner {
+            let args = call_args
+                .into_inner()
+                .map(|argument| self.visit_expression(argument))
+                .collect();
+            let function = match expression.expr {
+                Expr::Variable(name) => name,
+                _ => panic!("Only named functions can be called"),
+            };
+            expression = TypedExpr::unknown(Expr::Call { function, args });
+        }
+
+        match prefix {
+            Some(prefix) => TypedExpr::unknown(Expr::Unary {
+                prefix,
+                operand: Box::new(expression),
+            }),
+            None => expression,
+        }
+    }
+
+    fn visit_int(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        TypedExpr::new(Expr::Int(pair.as_str().parse().unwrap()), Type::Int)
+    }
+
+    fn visit_bool(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        TypedExpr::new(Expr::Bool(pair.as_str() == "true"), Type::Bool)
+    }
+}

@@ -1,4 +1,6 @@
 mod ast;
+#[allow(dead_code)]
+mod ast_visitor;
 mod compiler;
 mod interpreter;
 mod parser;

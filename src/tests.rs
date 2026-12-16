@@ -51,6 +51,40 @@ fn function_definition_is_converted_to_ast() {
 }
 
 #[test]
+fn visitor_builder_matches_expression_ast_builder() {
+    for source in [
+        "let total: int = 1 + 2 * 3",
+        "!(2 < 3) == false",
+        "if (true) { add(1, 2) } else { 0 }",
+        "while (false) { 1 }; do { 2 } while (false)",
+    ] {
+        let parsed = parse_source(source).expect("expression source should parse");
+        let expected = from_parsed_pairs(parsed).expect("existing AST builder should succeed");
+        let parsed = parse_source(source).expect("expression source should parse again");
+        let actual = crate::ast_visitor::from_parsed_pairs(parsed)
+            .expect("visitor AST builder should succeed");
+
+        assert_eq!(
+            format!("{actual:#?}"),
+            format!("{expected:#?}"),
+            "AST builders differ for {source}"
+        );
+    }
+}
+
+#[test]
+fn visitor_builder_matches_program_ast_builder() {
+    let source = "fn choose(flag: bool, value: int) -> int { return if (flag) { value + 1 } else { value * 2 }; }; choose(true, 4);";
+    let parsed = parse_source(source).expect("program source should parse");
+    let expected = from_parsed_program(parsed).expect("existing AST builder should succeed");
+    let parsed = parse_source(source).expect("program source should parse again");
+    let actual = crate::ast_visitor::from_parsed_program(parsed)
+        .expect("visitor AST builder should succeed");
+
+    assert_eq!(format!("{actual:#?}"), format!("{expected:#?}"));
+}
+
+#[test]
 fn function_return_type_defaults_to_void_and_accepts_explicit_void() {
     let parsed = parse_source(
         "fn implicit() {}; fn explicit_lower() -> void {}; fn explicit_upper() -> Void {}",
