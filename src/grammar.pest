@@ -36,12 +36,23 @@ Literal = _{ Bool | Int }
 Int = @{ ASCII_DIGIT+ }
 Bool = { "true" | "false" }
 
-Type = { IntTypeIdent | BoolTypeIdent }
-ReturnType = { IntTypeIdent | BoolTypeIdent | VoidTypeIdent }
+Type = { IntTypeIdent | BoolTypeIdent | ClassTypeIdent }
+ReturnType = { IntTypeIdent | BoolTypeIdent | VoidTypeIdent | ClassTypeIdent }
 IntTypeIdent = { "int" }
 BoolTypeIdent = { "bool" }
 VoidTypeIdent = { "void" | "Void" }
+ClassTypeIdent = { Identifier }
 
+/* ---------------------------------------------------------------
+ *                             CLASSES
+ * --------------------------------------------------------------- */
+
+ClassDef = { "class" ~ Identifier ~ "{" ~ ClassBody ~ "}" }
+ClassBody = { (FieldDef)* }                                      // next (FieldDef | MethodDef)* 
+FieldDef = { Identifier ~ ":" ~ Type }
+
+NewExpr = { "new" ~ Identifier ~ "(" ~ Args? ~ ")" }
+DeleteObject = { "delete" ~ Expr }
 
 /* ----------------------------------------------------------------
  *                             KEYWORDS

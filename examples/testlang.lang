@@ -15,4 +15,15 @@ let counter = 0;
 while (counter < result) {
     let counter = counter + 1;
 };
+
+
+class Point {
+    x: int;
+    y: int;
+}
+
+p1= new Point(10,20);
+
 counter;
+
+
