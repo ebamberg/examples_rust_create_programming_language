@@ -9,7 +9,8 @@ mod typecheck;
 #[cfg(test)]
 mod tests;
 
-use ast::{from_parsed_program, print_ast};
+use ast_visitor::{from_parsed_program};
+use ast::{print_ast};
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
