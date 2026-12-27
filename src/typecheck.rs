@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
+use crate::ast::model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
 
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -68,6 +68,7 @@ fn typecheck_statement_with_return_type(
     expected_return_type: Option<&Type>,
 ) -> Result<(), TypeCheckError> {
     match stmt {
+        Stmt::ClassDef { .. } => {}
         Stmt::Function {
             params,
             return_type,
@@ -104,7 +105,7 @@ fn typecheck_statement_with_return_type(
                     .rev()
                     .find_map(|stmt| match stmt {
                         Stmt::Expr(expr) => Some(expr),
-                        Stmt::Function { .. } | Stmt::Return(_) => None,
+                        Stmt::ClassDef { .. } | Stmt::Function { .. } | Stmt::Return(_) => None,
                     });
                 if let Some(result) = result {
                     check_function_result(result, return_type)?;
@@ -295,7 +296,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 #[cfg(test)]
 mod tests {
     use super::{typecheck, typecheck_stmt, unify, SymbolTable};
-    use crate::ast::{
+    use crate::ast::model::{
         ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr,
     };
 

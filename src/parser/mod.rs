@@ -3,7 +3,7 @@
 use pest::{self, Parser};
 
 #[derive(pest_derive::Parser)]
-#[grammar = "grammar.pest"]
+#[grammar = "parser/grammar.pest"]
 struct MyLanguageParser;
 
 pub fn parse_source(
@@ -12,6 +12,7 @@ pub fn parse_source(
     MyLanguageParser::parse(Rule::Program, source)
 }
 
+#[allow(dead_code)]
 pub fn print_parsed_source(source: &str) {
     match parse_source(source) {
         Ok(pairs) => {

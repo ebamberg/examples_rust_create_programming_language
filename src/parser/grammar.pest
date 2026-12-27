@@ -14,7 +14,7 @@ WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 
 Program = _{ SOI ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ WHITESPACE* ~ EOI }
 // Statements
-Stmt = _{ Function | SimpleStmt }
+Stmt = _{ ClassDef | Function | SimpleStmt }
 SimpleStmt = _{ (Return | Assignment | Expr) }
 
 Expr = { Conditional | WhileLoop | DoWhileLoop | Comparison }

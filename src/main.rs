@@ -7,7 +7,7 @@ mod typecheck;
 #[cfg(test)]
 mod tests;
 
-use ast::{from_parsed_program, print_ast};
+use ast::builder::from_parsed_program;
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     typecheck(&mut program)?;
 
-    print_ast(&program);
+    ast::printer::print_ast(&program);
     
     if !USE_COMPILER {
         interpreter::interpret(&program);

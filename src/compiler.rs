@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr};
+use crate::ast::model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr};
 
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -37,7 +37,7 @@ pub fn compile<'ctx>(context: &'ctx Context, program: Vec<Stmt>) -> Module<'ctx>
         .iter()
         .filter_map(|stmt| match stmt {
             Stmt::Expr(expression) => Some(expression),
-            Stmt::Function { .. } | Stmt::Return(_) => None,
+            Stmt::ClassDef { .. } | Stmt::Function { .. } | Stmt::Return(_) => None,
         })
         .collect();
     compile_expression_entries(context, &module, &expressions, &functions);
@@ -156,7 +156,7 @@ fn assigned_names(statements: &[Stmt]) -> Vec<String> {
             Stmt::Expr(expression) | Stmt::Return(expression) => {
                 collect_assigned_names(expression, &mut names);
             }
-            Stmt::Function { .. } => {}
+            Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
         }
     }
     names
@@ -216,7 +216,7 @@ fn compile_function_body<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     compiled: CompiledFunction<'ctx>,
-    params: &[(String, crate::ast::Type)],
+    params: &[(String, crate::ast::model::Type)],
     body: &[Stmt],
     variable_names: &[String],
     functions: &HashMap<String, CompiledFunction<'ctx>>,
@@ -277,7 +277,7 @@ fn compile_function_body<'ctx>(
                 returned = true;
                 break;
             }
-            Stmt::Function { .. } => {}
+            Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
         }
     }
     if !returned {

@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr, Type};
+use crate::ast::model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr, Type};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -42,7 +42,7 @@ fn eval_global_statements<'program>(
     for stmt in statements {
         match stmt {
             Stmt::Expr(expression) => results.push(eval_expressions(expression, scope)),
-            Stmt::Function { .. } => {}
+            Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
             Stmt::Return(_) => panic!("return used outside a function"),
         }
     }
@@ -56,7 +56,7 @@ fn eval_function_body<'program>(body: &'program [Stmt], scope: &mut Scope<'progr
         match stmt {
             Stmt::Expr(expression) => result = eval_expressions(expression, scope),
             Stmt::Return(expression) => return eval_expressions(expression, scope),
-            Stmt::Function { .. } => {}
+            Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
         }
     }
     result
@@ -174,7 +174,7 @@ pub fn eval_expressions<'program>(node: &TypedExpr, scope: &mut Scope<'program>)
 #[cfg(test)]
 mod tests {
     use super::eval_program;
-    use crate::ast::{Expr, Operator, Stmt, Type, TypedExpr};
+    use crate::ast::model::{Expr, Operator, Stmt, Type, TypedExpr};
 
     #[test]
     fn calls_function_with_bound_arguments_and_returns_value() {
