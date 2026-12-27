@@ -19,7 +19,7 @@ while (counter < result) {
 
 class Point {
     x: int;
-    y: int;
+    y: string;
 };
 
 let point=new Point();

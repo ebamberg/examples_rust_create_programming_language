@@ -11,16 +11,26 @@ use ast::builder::from_parsed_program;
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
-use std::{env, error::Error, ffi::OsString, fs, io, path::PathBuf};
+use std::{env, error::Error, ffi::OsString, fs, path::PathBuf};
 
 const USE_COMPILER: bool = true;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     println!("Simple Calculator parsing example!");
 
-    let source = read_source()?;
-    let parsed_source = parse_source(&source).expect("Syntax Error");
-    let mut program = from_parsed_program(parsed_source).expect("AST conversion failed");
+    let filename = input_path(env::args_os().nth(1));
+    let source = fs::read_to_string(&filename)?;
+    let filename = filename.to_string_lossy();
+    let parsed_source = parse_source(&source).map_err(|error| error.with_path(&filename))?;
+    let mut program = from_parsed_program(parsed_source)
+        .map_err(|error| error.with_path(&filename))?;
     println!("{program:#?}");
 
     typecheck(&mut program)?;
@@ -38,13 +48,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn read_source() -> io::Result<String> {
-    read_source_from(env::args_os().nth(1))
+#[cfg(test)]
+fn read_source_from(filename: Option<OsString>) -> std::io::Result<String> {
+    fs::read_to_string(input_path(filename))
 }
 
-fn read_source_from(filename: Option<OsString>) -> io::Result<String> {
-    let filename = filename.map(PathBuf::from).unwrap_or_else(|| {
+fn input_path(filename: Option<OsString>) -> PathBuf {
+    filename.map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/testlang.lang")
-    });
-    fs::read_to_string(filename)
+    })
 }
