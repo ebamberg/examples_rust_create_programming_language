@@ -1,6 +1,8 @@
 use crate::{
-    ast_builder::{from_parsed_pairs, from_parsed_program},
-    ast_model::{ Expr, Stmt},
+    ast::{
+        builder::{from_parsed_pairs, from_parsed_program},
+        model::{Expr, Stmt},
+    },
     compiler,
     interpreter,
     parser::parse_source,
@@ -39,7 +41,7 @@ fn function_definition_is_converted_to_ast() {
     match &program[0] {
         Stmt::Function { name, params, body, .. } => {
             assert_eq!(name, "add");
-            assert_eq!(params, &[("left".to_owned(), crate::ast_model::Type::Int), ("right".to_owned(), crate::ast_model::Type::Int)]);
+            assert_eq!(params, &[("left".to_owned(), crate::ast::model::Type::Int), ("right".to_owned(), crate::ast::model::Type::Int)]);
             match body.as_slice() {
                 [Stmt::Return(value)] => {
                     assert!(matches!(&value.expr, Expr::Binary { .. }));
@@ -62,7 +64,7 @@ fn visitor_builder_matches_expression_ast_builder() {
         let parsed = parse_source(source).expect("expression source should parse");
         let expected = from_parsed_pairs(parsed).expect("existing AST builder should succeed");
         let parsed = parse_source(source).expect("expression source should parse again");
-        let actual = crate::ast_builder::from_parsed_pairs(parsed)
+        let actual = crate::ast::builder::from_parsed_pairs(parsed)
             .expect("visitor AST builder should succeed");
 
         assert_eq!(
@@ -79,7 +81,7 @@ fn visitor_builder_matches_program_ast_builder() {
     let parsed = parse_source(source).expect("program source should parse");
     let expected = from_parsed_program(parsed).expect("existing AST builder should succeed");
     let parsed = parse_source(source).expect("program source should parse again");
-    let actual = crate::ast_builder::from_parsed_program(parsed)
+    let actual = crate::ast::builder::from_parsed_program(parsed)
         .expect("visitor AST builder should succeed");
 
     assert_eq!(format!("{actual:#?}"), format!("{expected:#?}"));
@@ -97,7 +99,7 @@ fn function_return_type_defaults_to_void_and_accepts_explicit_void() {
         let Stmt::Function { return_type, .. } = statement else {
             panic!("expected a function declaration");
         };
-        assert_eq!(*return_type, crate::ast_model::Type::Void);
+        assert_eq!(*return_type, crate::ast::model::Type::Void);
     }
     crate::typecheck::typecheck(&mut program).expect("void-returning functions should typecheck");
 }
@@ -343,9 +345,9 @@ fn parses_assignment_into_ast() {
 
     assert_eq!(ast.len(), 1);
     match &ast[0].expr {
-        crate::ast_model::Expr::Assignment { name, value } => {
+        crate::ast::model::Expr::Assignment { name, value } => {
             assert_eq!(name, "a");
-            assert!(matches!(&value.expr, crate::ast_model::Expr::Int(1)));
+            assert!(matches!(&value.expr, crate::ast::model::Expr::Int(1)));
         }
         node => panic!("expected assignment node, got {node:?}"),
     }
@@ -398,7 +400,7 @@ fn while_and_do_while_execute_in_interpreter_and_jit() {
         let Stmt::Expr(loop_expression) = &program[1] else {
             panic!("expected a loop expression");
         };
-        assert_eq!(loop_expression.ty, crate::ast_model::Type::Void);
+        assert_eq!(loop_expression.ty, crate::ast::model::Type::Void);
         assert_eq!(interpreter::eval_program(&program), [0, 0, 5]);
 
         let context = compiler::new_compiler_context();
@@ -500,15 +502,15 @@ fn parsed_integer_and_boolean_expressions_have_concrete_types() {
     let integer_ast = from_parsed_pairs(integer).expect("integer AST should be created");
 
     assert_eq!(integer_ast.len(), 1);
-    assert!(matches!(integer_ast[0].ty, crate::ast_model::Type::Int));
-    assert!(matches!(integer_ast[0].expr, crate::ast_model::Expr::Int(42)));
+    assert!(matches!(integer_ast[0].ty, crate::ast::model::Type::Int));
+    assert!(matches!(integer_ast[0].expr, crate::ast::model::Expr::Int(42)));
 
     let boolean = parse_source("true").expect("boolean should parse");
     let boolean_ast = from_parsed_pairs(boolean).expect("boolean AST should be created");
 
     assert_eq!(boolean_ast.len(), 1);
-    assert!(matches!(boolean_ast[0].ty, crate::ast_model::Type::Bool));
-    assert!(matches!(boolean_ast[0].expr, crate::ast_model::Expr::Bool(true)));
+    assert!(matches!(boolean_ast[0].ty, crate::ast::model::Type::Bool));
+    assert!(matches!(boolean_ast[0].expr, crate::ast::model::Expr::Bool(true)));
 }
 
 #[test]
@@ -517,12 +519,12 @@ fn parsed_composite_expressions_are_unknown() {
     let ast = from_parsed_pairs(parsed).expect("binary expression AST should be created");
 
     assert_eq!(ast.len(), 1);
-    assert!(matches!(ast[0].ty, crate::ast_model::Type::Unknown));
+    assert!(matches!(ast[0].ty, crate::ast::model::Type::Unknown));
 
     match &ast[0].expr {
-        crate::ast_model::Expr::Binary { left, right, .. } => {
-            assert!(matches!(left.ty, crate::ast_model::Type::Int));
-            assert!(matches!(right.ty, crate::ast_model::Type::Int));
+        crate::ast::model::Expr::Binary { left, right, .. } => {
+            assert!(matches!(left.ty, crate::ast::model::Type::Int));
+            assert!(matches!(right.ty, crate::ast::model::Type::Int));
         }
         expr => panic!("expected binary expression, got {expr:?}"),
     }
@@ -536,12 +538,12 @@ fn parsed_assignment_and_variable_expressions_are_unknown() {
         .expect("assignment AST should be created");
 
     assert_eq!(assignment_ast.len(), 1);
-    assert!(matches!(assignment_ast[0].ty, crate::ast_model::Type::Unknown));
+    assert!(matches!(assignment_ast[0].ty, crate::ast::model::Type::Unknown));
 
     match &assignment_ast[0].expr {
-        crate::ast_model::Expr::Assignment { value, .. } => {
-            assert!(matches!(value.ty, crate::ast_model::Type::Int));
-            assert!(matches!(value.expr, crate::ast_model::Expr::Int(1)));
+        crate::ast::model::Expr::Assignment { value, .. } => {
+            assert!(matches!(value.ty, crate::ast::model::Type::Int));
+            assert!(matches!(value.expr, crate::ast::model::Expr::Int(1)));
         }
         expr => panic!("expected assignment expression, got {expr:?}"),
     }
@@ -551,9 +553,9 @@ fn parsed_assignment_and_variable_expressions_are_unknown() {
         .expect("variable AST should be created");
 
     assert_eq!(variable_ast.len(), 1);
-    assert!(matches!(variable_ast[0].ty, crate::ast_model::Type::Unknown));
+    assert!(matches!(variable_ast[0].ty, crate::ast::model::Type::Unknown));
     assert!(matches!(
         variable_ast[0].expr,
-        crate::ast_model::Expr::Variable(ref name) if name == "a"
+        crate::ast::model::Expr::Variable(ref name) if name == "a"
     ));
 }

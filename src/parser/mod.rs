@@ -3,7 +3,7 @@
 use pest::{self, Parser};
 
 #[derive(pest_derive::Parser)]
-#[grammar = "grammar.pest"]
+#[grammar = "parser/grammar.pest"]
 struct MyLanguageParser;
 
 pub fn parse_source(
