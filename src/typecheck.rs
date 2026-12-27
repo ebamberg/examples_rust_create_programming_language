@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
+use crate::ast_model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
 
 use std::{collections::HashMap, error::Error, fmt};
 
@@ -295,7 +295,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 #[cfg(test)]
 mod tests {
     use super::{typecheck, typecheck_stmt, unify, SymbolTable};
-    use crate::ast::{
+    use crate::ast_model::{
         ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr,
     };
 

@@ -1,4 +1,4 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr};
+use crate::ast_model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr};
 
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -216,7 +216,7 @@ fn compile_function_body<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
     compiled: CompiledFunction<'ctx>,
-    params: &[(String, crate::ast::Type)],
+    params: &[(String, crate::ast_model::Type)],
     body: &[Stmt],
     variable_names: &[String],
     functions: &HashMap<String, CompiledFunction<'ctx>>,

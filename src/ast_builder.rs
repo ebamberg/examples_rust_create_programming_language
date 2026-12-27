@@ -1,6 +1,6 @@
-use crate::ast::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
+use crate::ast_model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
 use crate::parser::Rule;
-use pest::{error::Error, iterators::Pair};
+use pest::{error::Error, iterators::Pair,iterators::Pairs};
 
 pub fn from_parsed_program(pairs: pest::iterators::Pairs<Rule>) -> Result<Vec<Stmt>, Error<Rule>> {
     let mut visitor = AstBuilder;
@@ -41,6 +41,170 @@ pub fn from_parsed_pairs(
 
     Ok(expressions)
 }
+
+pub fn print_ast(ast: &[Stmt]) {
+    println!("AST");
+    for (index, stmt) in ast.iter().enumerate() {
+        print_statement(stmt, "", index == ast.len() - 1);
+    }
+}
+
+fn print_statement(stmt: &Stmt, node_prefix: &str, is_last: bool) {
+    let branch = if is_last { "\\-- " } else { "|-- " };
+    match stmt {
+        Stmt::Function {
+            name,
+            params,
+            return_type,
+            body,
+        } => {
+            println!("{node_prefix}{branch}Function({name}, {params:?}) -> {return_type:?}");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            for (index, stmt) in body.iter().enumerate() {
+                print_statement(stmt, &child_prefix, index == body.len() - 1);
+            }
+        }
+        Stmt::Return(expr) => {
+            println!("{node_prefix}{branch}Return");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(expr, &child_prefix, true);
+        }
+        Stmt::Expr(expr) => print_node(expr, node_prefix, is_last),
+    }
+}
+
+fn print_node(node: &TypedExpr, node_prefix: &str, is_last: bool) {
+    let branch = if is_last { "\\-- " } else { "|-- " };
+    match &node.expr {
+        Expr::Int(value) => println!("{node_prefix}{branch}Int({value})"),
+        Expr::Bool(value) => println!("{node_prefix}{branch}Bool({value})"),
+        Expr::Variable(name) => println!("{node_prefix}{branch}Variable({name})"),
+        Expr::Assignment { name, value } => {
+            println!("{node_prefix}{branch}Assignment({name})");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(value, &child_prefix, true);
+        }
+        Expr::Unary { prefix, operand } => {
+            println!("{node_prefix}{branch}UnaryExpr({})", prefix_name(prefix));
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(operand, &child_prefix, true);
+        }
+        Expr::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            println!("{node_prefix}{branch}BinaryExpr({})", operator_name(operator));
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            println!("{child_prefix}|-- Left");
+            print_node(left, &format!("{child_prefix}|   "), true);
+            println!("{child_prefix}\\-- Right");
+            print_node(right, &format!("{child_prefix}    "), true);
+        }
+        Expr::Call { function, args } => {
+            println!("{node_prefix}{branch}Call({function})");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            for (index, arg) in args.iter().enumerate() {
+                print_node(arg, &child_prefix, index == args.len() - 1);
+            }
+        }
+        Expr::Comparison {
+            operator,
+            left,
+            right,
+        } => {
+            println!(
+                "{node_prefix}{branch}ComparisonExpr({})",
+                comparison_operator_name(operator)
+            );
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(left, &format!("{child_prefix}|   "), false);
+            print_node(right, &format!("{child_prefix}    "), true);
+        }
+        Expr::Conditional {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            println!("{node_prefix}{branch}Conditional");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(condition, &child_prefix, false);
+            for (index, expr) in then_branch.iter().enumerate() {
+                let has_else = else_branch.as_ref().is_some_and(|branch| !branch.is_empty());
+                print_node(expr, &child_prefix, index == then_branch.len() - 1 && !has_else);
+            }
+            if let Some(else_branch) = else_branch {
+                for (index, expr) in else_branch.iter().enumerate() {
+                    print_node(expr, &child_prefix, index == else_branch.len() - 1);
+                }
+            }
+        }
+        Expr::WhileLoop { condition, body } => {
+            println!("{node_prefix}{branch}WhileLoop");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(condition, &child_prefix, body.is_empty());
+            for (index, expr) in body.iter().enumerate() {
+                print_node(expr, &child_prefix, index == body.len() - 1);
+            }
+        }
+        Expr::DoWhileLoop { body, condition } => {
+            println!("{node_prefix}{branch}DoWhileLoop");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            for expr in body {
+                print_node(expr, &child_prefix, false);
+            }
+            print_node(condition, &child_prefix, true);
+        }
+    }
+}
+
+fn operator_name(operator: &Operator) -> &'static str {
+    match operator {
+        Operator::Plus => "+",
+        Operator::Minus => "-",
+        Operator::Divide => "/",
+        Operator::Multiply => "*",
+    }
+}
+
+fn comparison_operator_name(operator: &ComparisonOperator) -> &'static str {
+    match operator {
+        ComparisonOperator::LessThan => "<",
+        ComparisonOperator::LessThanOrEqual => "<=",
+        ComparisonOperator::GreaterThan => ">",
+        ComparisonOperator::GreaterThanOrEqual => ">=",
+        ComparisonOperator::Equal => "==",
+        ComparisonOperator::NotEqual => "!=",
+    }
+}
+
+fn prefix_name(prefix: &Prefix) -> &'static str {
+    match prefix {
+        Prefix::Plus => "+",
+        Prefix::Minus => "-",
+        Prefix::Not => "!",
+    }
+}
+
+
+// Helper functions for visiting the parse tree and constructing the AST.
+
+fn next_as_string(pair: &mut Pairs<'_, Rule>) -> String {
+    pair.next().unwrap().as_str().to_owned()
+} 
+
+fn next_as_identifier(pair: &mut Pairs<'_, Rule>) -> String {
+    pair.next().unwrap().as_str().to_owned()
+} 
+
+fn inner_rule(pair: Pair<'_, Rule> ) -> Pairs<'_, Rule> {
+    pair.into_inner()
+}
+
+
+
+
+// ParseTreeVisitor defines the interface for visiting the parse tree and constructing the AST.
 
 trait ParseTreeVisitor {
     fn visit_statement(&mut self, pair: Pair<Rule>) -> Result<Stmt, Error<Rule>> {
@@ -95,7 +259,7 @@ struct AstBuilder;
 
 impl AstBuilder {
     fn visit_function_block(&mut self, pair: Pair<Rule>) -> Vec<Stmt> {
-        pair.into_inner()
+        inner_rule(pair)
             .map(|pair| {
                 self.visit_statement(pair)
                     .expect("function block should contain a statement")
@@ -104,13 +268,13 @@ impl AstBuilder {
     }
 
     fn visit_expression_block(&mut self, pair: Pair<Rule>) -> Vec<TypedExpr> {
-        pair.into_inner()
+        inner_rule(pair)
             .map(|pair| self.visit_expression(pair))
             .collect()
     }
 
     fn visit_type(&self, pair: Pair<Rule>) -> Type {
-        match pair.into_inner().next().map(|child| child.as_rule()) {
+        match inner_rule(pair).next().map(|child| child.as_rule()) {
             Some(Rule::IntTypeIdent) => Type::Int,
             Some(Rule::BoolTypeIdent) => Type::Bool,
             Some(Rule::VoidTypeIdent) => Type::Void,
@@ -140,8 +304,8 @@ impl AstBuilder {
 
 impl ParseTreeVisitor for AstBuilder {
     fn visit_function(&mut self, pair: Pair<Rule>) -> Stmt {
-        let mut inner = pair.into_inner();
-        let name = inner.next().unwrap().as_str().to_owned();
+        let mut inner = inner_rule(pair);
+        let name = next_as_identifier(&mut inner);
         let mut params = Vec::new();
         let mut return_type = Type::Void;
         let mut body = None;
@@ -170,12 +334,13 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_return(&mut self, pair: Pair<Rule>) -> Stmt {
-        Stmt::Return(self.visit_expression(pair.into_inner().next().unwrap()))
+        let mut inner = inner_rule(pair);
+        Stmt::Return(self.visit_expression(inner.next().unwrap()))
     }
 
     fn visit_assignment(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
-        let name = inner.next().unwrap().as_str().to_owned();
+        let mut inner = inner_rule(pair);
+        let name = next_as_identifier(&mut inner);
         let first_child = inner.next().unwrap();
         let (annotation, initializer) = match first_child.as_rule() {
             Rule::Type => (self.visit_type(first_child), inner.next().unwrap()),
@@ -192,7 +357,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_conditional(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let condition = self.visit_expression(inner.next().unwrap());
         let then_branch = self.visit_expression_block(inner.next().unwrap());
         let else_branch = inner.next().map(|block| self.visit_expression_block(block));
@@ -205,7 +370,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let condition = self.visit_expression(inner.next().unwrap());
         let body = self.visit_expression_block(inner.next().unwrap());
         TypedExpr::unknown(Expr::WhileLoop {
@@ -215,7 +380,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_do_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let body = self.visit_expression_block(inner.next().unwrap());
         let condition = self.visit_expression(inner.next().unwrap());
         TypedExpr::unknown(Expr::DoWhileLoop {
@@ -225,7 +390,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_comparison(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let mut left = self.visit_additive(inner.next().unwrap());
 
         while let Some(operator_pair) = inner.next() {
@@ -250,7 +415,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_additive(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let mut left = self.visit_multiplicative(inner.next().unwrap());
 
         while let Some(operator_pair) = inner.next() {
@@ -267,7 +432,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_multiplicative(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let mut left = self.visit_unary(inner.next().unwrap());
 
         while let Some(operator_pair) = inner.next() {
@@ -286,7 +451,7 @@ impl ParseTreeVisitor for AstBuilder {
     fn visit_primary(&mut self, pair: Pair<Rule>) -> TypedExpr {
         match pair.as_rule() {
             Rule::Primary => {
-                let first = pair.into_inner().next().unwrap();
+                let first = inner_rule(pair).next().unwrap();
                 match first.as_rule() {
                     Rule::Int => self.visit_int(first),
                     Rule::Bool => self.visit_bool(first),
@@ -307,7 +472,7 @@ impl ParseTreeVisitor for AstBuilder {
     }
 
     fn visit_unary(&mut self, pair: Pair<Rule>) -> TypedExpr {
-        let mut inner = pair.into_inner();
+        let mut inner = inner_rule(pair);
         let first = inner.next().unwrap();
         let (prefix, primary) = if first.as_rule() == Rule::Prefix {
             (Some(self.visit_prefix(first)), inner.next().unwrap())

@@ -1,6 +1,6 @@
-mod ast;
+mod ast_model;
 #[allow(dead_code)]
-mod ast_visitor;
+mod ast_builder;
 mod compiler;
 mod interpreter;
 mod parser;
@@ -9,8 +9,7 @@ mod typecheck;
 #[cfg(test)]
 mod tests;
 
-use ast_visitor::{from_parsed_program};
-use ast::{print_ast};
+use ast_builder::{from_parsed_program, print_ast};
 use typecheck::typecheck;
 use compiler::{compile, execute_jit, print_intermediate_code};
 use parser::parse_source;
