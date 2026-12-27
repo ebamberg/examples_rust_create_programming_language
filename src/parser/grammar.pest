@@ -15,7 +15,7 @@ WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 Program = _{ SOI ~ (Stmt ~ (";" ~ Stmt)* ~ ";"?)? ~ WHITESPACE* ~ EOI }
 // Statements
 Stmt = _{ ClassDef | Function | SimpleStmt }
-SimpleStmt = _{ (Return | Assignment | Expr) }
+SimpleStmt = _{ Return | Assignment | DeleteObject | Expr }
 
 Expr = { Conditional | WhileLoop | DoWhileLoop | Comparison }
 Comparison = { Additive ~ (CompOp ~ Additive)* }
@@ -26,7 +26,7 @@ Postfix = _{ Primary ~ CallArgs* }
 CallArgs = { "(" ~ Args? ~ ")" }
 Args = _{ Expr ~ ("," ~ Expr)* }
 //Primary
-Primary = { Literal | Identifier | "(" ~ Expr ~ ")" }
+Primary = { Literal | NewExpr | Identifier | "(" ~ Expr ~ ")" }
 
 
 /* ----------------------------------------------------------------
@@ -51,13 +51,13 @@ ClassDef = { "class" ~ Identifier ~ "{" ~ ClassBody ~ "}" }
 ClassBody = { (FieldDef ~ ";"?)* }                              // next (FieldDef | MethodDef)*
 FieldDef = { Identifier ~ ":" ~ Type }
 
-NewExpr = { "new" ~ Identifier ~ "(" ~ Args? ~ ")" }
-DeleteObject = { "delete" ~ Expr }
+NewExpr = { "new" ~ Identifier ~ "(" ~ ")" }
+DeleteObject = { "delete" ~ Identifier }
 
 /* ----------------------------------------------------------------
  *                             KEYWORDS
  * ---------------------------------------------------------------- */
-KEYWORD = @{ "let" | "fn" | "if" | "else" | "while" | "do" | "true" | "false" | "return" }
+KEYWORD = @{ "class" | "new" | "delete" | "let" | "fn" | "if" | "else" | "while" | "do" | "true" | "false" | "return" }
 CompOp = { "<=" | ">=" | "<" | ">" | "==" | "!=" }
 
 

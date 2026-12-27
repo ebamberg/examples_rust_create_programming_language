@@ -64,9 +64,11 @@ fn inner_rule(pair: Pair<'_, Rule> ) -> Pairs<'_, Rule> {
 trait ParseTreeVisitor {
     fn visit_statement(&mut self, pair: Pair<Rule>) -> Result<Stmt, Error<Rule>> {
         match pair.as_rule() {
+            Rule::SimpleStmt => self.visit_statement(pair.into_inner().next().unwrap()),
             Rule::ClassDef => Ok(self.visit_class_def(pair)),
             Rule::Function => Ok(self.visit_function(pair)),
             Rule::Return => Ok(self.visit_return(pair)),
+            Rule::DeleteObject => Ok(Stmt::Delete(self.visit_delete(pair))),
             Rule::Expr => Ok(Stmt::Expr(self.visit_expression(pair))),
             Rule::Assignment | Rule::Conditional => Ok(Stmt::Expr(self.visit_expression(pair))),
             rule => Err(Error::new_from_span(
@@ -99,6 +101,8 @@ trait ParseTreeVisitor {
     fn visit_class_def(&mut self, pair: Pair<Rule>) -> Stmt;
     fn visit_function(&mut self, pair: Pair<Rule>) -> Stmt;
     fn visit_return(&mut self, pair: Pair<Rule>) -> Stmt;
+    fn visit_new(&mut self, pair: Pair<Rule>) -> TypedExpr;
+    fn visit_delete(&mut self, pair: Pair<Rule>) -> TypedExpr;
     fn visit_assignment(&mut self, pair: Pair<Rule>) -> TypedExpr;
     fn visit_conditional(&mut self, pair: Pair<Rule>) -> TypedExpr;
     fn visit_while_loop(&mut self, pair: Pair<Rule>) -> TypedExpr;
@@ -149,10 +153,12 @@ impl AstBuilder {
     }
 
     fn visit_type(&self, pair: Pair<Rule>) -> Type {
+        let type_name = pair.as_str().to_owned();
         match inner_rule(pair).next().map(|child| child.as_rule()) {
             Some(Rule::IntTypeIdent) => Type::Int,
             Some(Rule::BoolTypeIdent) => Type::Bool,
             Some(Rule::VoidTypeIdent) => Type::Void,
+            Some(Rule::ClassTypeIdent) => Type::Class(type_name),
             other => panic!("Unknown type in function definition: {other:?}"),
         }
     }
@@ -215,6 +221,18 @@ impl ParseTreeVisitor for AstBuilder {
     fn visit_return(&mut self, pair: Pair<Rule>) -> Stmt {
         let mut inner = inner_rule(pair);
         Stmt::Return(self.visit_expression(inner.next().unwrap()))
+    }
+
+    fn visit_new(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = inner_rule(pair);
+        let class_name = next_as_identifier(&mut inner);
+        TypedExpr::unknown(Expr::New { class_name })
+    }
+
+    fn visit_delete(&mut self, pair: Pair<Rule>) -> TypedExpr {
+        let mut inner = inner_rule(pair);
+        let name = next_as_identifier(&mut inner);
+        TypedExpr::unknown(Expr::Variable(name))
     }
 
     fn visit_assignment(&mut self, pair: Pair<Rule>) -> TypedExpr {
@@ -334,6 +352,7 @@ impl ParseTreeVisitor for AstBuilder {
                 match first.as_rule() {
                     Rule::Int => self.visit_int(first),
                     Rule::Bool => self.visit_bool(first),
+                    Rule::NewExpr => self.visit_new(first),
                     Rule::Literal => self.visit_primary(first),
                     Rule::Identifier => {
                         TypedExpr::unknown(Expr::Variable(first.as_str().to_owned()))
@@ -345,6 +364,7 @@ impl ParseTreeVisitor for AstBuilder {
             Rule::Literal => self.visit_expression(pair.into_inner().next().unwrap()),
             Rule::Int => self.visit_int(pair),
             Rule::Bool => self.visit_bool(pair),
+            Rule::NewExpr => self.visit_new(pair),
             Rule::Expr => self.visit_expression(pair),
             unknown => panic!("Unknown primary: {unknown:?}"),
         }

@@ -5,6 +5,7 @@ use inkwell::context::Context;
 use inkwell::execution_engine::JitFunction;
 use inkwell::module::Module;
 use inkwell::types::IntType;
+use inkwell::AddressSpace;
 use inkwell::values::PointerValue;
 use inkwell::values::{BasicMetadataValueEnum, FunctionValue, IntValue};
 use inkwell::IntPredicate;
@@ -25,6 +26,13 @@ pub fn new_compiler_context() -> Context {
 
 pub fn compile<'ctx>(context: &'ctx Context, program: Vec<Stmt>) -> Module<'ctx> {
     let module = context.create_module("main_module");
+    for stmt in &program {
+        if let Stmt::ClassDef { name, fields } = stmt {
+            let struct_type = context.opaque_struct_type(name);
+            let field_types = vec![context.i64_type().into(); fields.len().max(1)];
+            struct_type.set_body(&field_types, false);
+        }
+    }
     let functions = compile_function_group(
         context,
         &module,
@@ -33,36 +41,44 @@ pub fn compile<'ctx>(context: &'ctx Context, program: Vec<Stmt>) -> Module<'ctx>
         &[],
         &HashMap::new(),
     );
-    let expressions: Vec<_> = program
+    let executable_statements: Vec<_> = program
         .iter()
         .filter_map(|stmt| match stmt {
-            Stmt::Expr(expression) => Some(expression),
+            Stmt::Expr(_) | Stmt::Delete(_) => Some(stmt),
             Stmt::ClassDef { .. } | Stmt::Function { .. } | Stmt::Return(_) => None,
         })
         .collect();
-    compile_expression_entries(context, &module, &expressions, &functions);
+    compile_expression_entries(context, &module, &executable_statements, &functions);
     module
 }
 
 fn compile_expression_entries<'ctx>(
     context: &'ctx Context,
     module: &Module<'ctx>,
-    expressions: &[&TypedExpr],
+    statements: &[&Stmt],
     functions: &HashMap<String, CompiledFunction<'ctx>>,
 ) {
     let builder = context.create_builder();
-    let i32_type = context.i32_type();
+    let i32_type = context.i64_type();
     let mut variables = HashMap::new();
 
     let fn_entrypoint_interface = i32_type.fn_type(&[], false);
-    for (index, node) in expressions.iter().enumerate() {
+    for (index, stmt) in statements.iter().enumerate() {
         let function_name = format!("{ENTRYPOINT_FN_PREFIX}{index}");
         let fn_entrypoint = module.add_function(&function_name, fn_entrypoint_interface, None);
         let entry_basic_block = context.append_basic_block(fn_entrypoint, "entry");
         builder.position_at_end(entry_basic_block);
 
-        let result =
-            compile_expression(&builder, i32_type, node, module, &mut variables, functions);
+        let result = match stmt {
+            Stmt::Expr(expression) => {
+                compile_expression(&builder, i32_type, expression, module, &mut variables, functions)
+            }
+            Stmt::Delete(operand) => {
+                compile_delete(&builder, i32_type, operand, module, &mut variables, functions);
+                i32_type.const_zero()
+            }
+            _ => unreachable!(),
+        };
         builder.build_return(Some(&result)).unwrap();
     }
 }
@@ -75,7 +91,7 @@ fn compile_function_group<'ctx>(
     scope_path: &[String],
     inherited_functions: &HashMap<String, CompiledFunction<'ctx>>,
 ) -> HashMap<String, CompiledFunction<'ctx>> {
-    let i32_type = context.i32_type();
+    let i32_type = context.i64_type();
     // Keep enclosing functions visible, then let declarations in this group shadow them.
     let mut functions = inherited_functions.clone();
     let mut current_functions = Vec::new();
@@ -153,7 +169,7 @@ fn assigned_names(statements: &[Stmt]) -> Vec<String> {
     let mut names = Vec::new();
     for stmt in statements {
         match stmt {
-            Stmt::Expr(expression) | Stmt::Return(expression) => {
+            Stmt::Expr(expression) | Stmt::Return(expression) | Stmt::Delete(expression) => {
                 collect_assigned_names(expression, &mut names);
             }
             Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
@@ -199,7 +215,7 @@ fn collect_assigned_names(expression: &TypedExpr, names: &mut Vec<String>) {
                 collect_assigned_names(expression, names);
             }
         }
-        Expr::Int(_) | Expr::Bool(_) | Expr::Variable(_) => {}
+        Expr::Int(_) | Expr::Bool(_) | Expr::Variable(_) | Expr::New { .. } => {}
     }
 }
 
@@ -222,7 +238,7 @@ fn compile_function_body<'ctx>(
     functions: &HashMap<String, CompiledFunction<'ctx>>,
 ) {
     let builder = context.create_builder();
-    let i32_type = context.i32_type();
+    let i32_type = context.i64_type();
     let entry = context.append_basic_block(compiled.value, "entry");
     builder.position_at_end(entry);
 
@@ -277,6 +293,9 @@ fn compile_function_body<'ctx>(
                 returned = true;
                 break;
             }
+            Stmt::Delete(operand) => {
+                compile_delete(&builder, i32_type, operand, module, &mut variables, functions);
+            }
             Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
         }
     }
@@ -311,10 +330,10 @@ pub fn execute_jit(module: inkwell::module::Module) -> Vec<i32> {
     for index in 0..expression_count {
         let function_name = format!("{ENTRYPOINT_FN_PREFIX}{index}");
         unsafe {
-            type EntryFn = unsafe extern "C" fn() -> i32;
+            type EntryFn = unsafe extern "C" fn() -> i64;
             let jit_entrypoint: JitFunction<EntryFn> =
                 execution_engine.get_function(&function_name).unwrap();
-            let result = jit_entrypoint.call();
+            let result = jit_entrypoint.call() as i32;
             println!("Result of expression {}: {}", index + 1, result);
             results.push(result);
         }
@@ -334,6 +353,20 @@ fn compile_expression<'ctx>(
     match &node.expr {
         Expr::Int(value) => i32_type.const_int(*value as u64, true),
         Expr::Bool(value) => i32_type.const_int(u64::from(*value), false),
+        Expr::New { class_name } => {
+            let context = module.get_context();
+            let struct_type = context
+                .get_struct_type(class_name)
+                .unwrap_or_else(|| panic!("Undefined class in compiler: {class_name}"));
+            let object = builder.build_malloc(struct_type, "new_object").unwrap();
+            for index in 0..struct_type.count_fields() {
+                let field = builder
+                    .build_struct_gep(struct_type, object, index, "initialize_field")
+                    .unwrap();
+                builder.build_store(field, i32_type.const_zero()).unwrap();
+            }
+            builder.build_ptr_to_int(object, i32_type, "object_address").unwrap()
+        }
         Expr::Variable(name) => {
             let pointer = variable_pointer(module, i32_type, variables, name);
             builder
@@ -548,6 +581,25 @@ fn compile_expression<'ctx>(
             i32_type.const_zero()
         }
     }
+}
+
+fn compile_delete<'ctx>(
+    builder: &Builder<'ctx>,
+    i64_type: IntType<'ctx>,
+    operand: &TypedExpr,
+    module: &Module<'ctx>,
+    variables: &mut HashMap<String, PointerValue<'ctx>>,
+    functions: &HashMap<String, CompiledFunction<'ctx>>,
+) {
+    let address = compile_expression(builder, i64_type, operand, module, variables, functions);
+    let pointer = builder
+        .build_int_to_ptr(
+            address,
+            module.get_context().ptr_type(AddressSpace::default()),
+            "object_pointer",
+        )
+        .unwrap();
+    builder.build_free(pointer).unwrap();
 }
 
 fn compile_expression_block<'ctx>(

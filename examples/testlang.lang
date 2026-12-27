@@ -20,8 +20,11 @@ while (counter < result) {
 class Point {
     x: int;
     y: int;
-}
+};
 
+let point=new Point();
+
+delete point;
 
 counter;
 

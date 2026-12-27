@@ -1,6 +1,6 @@
 use crate::ast::model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, Type, TypedExpr};
 
-use std::{collections::HashMap, error::Error, fmt};
+use std::{collections::{HashMap, HashSet}, error::Error, fmt};
 
 type SymbolTable = HashMap<String, Type>;
 
@@ -31,6 +31,7 @@ fn unify (t1: Type, t2: Type) -> Result<Type, TypeCheckError> {
         (Type::Int, Type::Int) => Ok(Type::Int),
         (Type::Bool, Type::Bool) => Ok(Type::Bool),
         (Type::Void, Type::Void) => Ok(Type::Void),
+        (Type::Class(left), Type::Class(right)) if left == right => Ok(Type::Class(left.clone())),
         (Type::Unknown, t) | (t, Type::Unknown) => Ok((*t).clone()), // If one type is unknown, we can unify it with the other type
         _ => Err(TypeCheckError::mismatch(t1, t2)),
     }
@@ -42,17 +43,22 @@ pub fn typecheck(ast: &mut [Stmt]) -> Result<(), TypeCheckError> {
 
 struct TypeChecker {
     symbols: SymbolTable,
+    classes: HashSet<String>,
 }
 
 impl TypeChecker {
     fn new() -> Self {
         Self {
             symbols: SymbolTable::new(),
+            classes: HashSet::new(),
         }
     }
 
     fn visit_program(mut self, ast: &mut [Stmt]) -> Result<(), TypeCheckError> {
         for stmt in ast.iter() {
+            if let Stmt::ClassDef { name, .. } = stmt {
+                self.classes.insert(name.clone());
+            }
             if let Stmt::Function {
                 name,
                 params,
@@ -115,6 +121,7 @@ impl TypeChecker {
 
                 let mut function_checker = TypeChecker {
                     symbols: local_symbols,
+                    classes: self.classes.clone(),
                 };
                 for stmt in body.iter_mut() {
                     function_checker.visit_statement(stmt, Some(return_type))?;
@@ -123,7 +130,10 @@ impl TypeChecker {
                 if !body.iter().any(|stmt| matches!(stmt, Stmt::Return(_))) {
                     let result = body.iter().rev().find_map(|stmt| match stmt {
                         Stmt::Expr(expr) => Some(expr),
-                        Stmt::ClassDef { .. } | Stmt::Function { .. } | Stmt::Return(_) => None,
+                        Stmt::ClassDef { .. }
+                        | Stmt::Function { .. }
+                        | Stmt::Delete(_)
+                        | Stmt::Return(_) => None,
                     });
                     if let Some(result) = result {
                         check_function_result(result, return_type)?;
@@ -136,6 +146,15 @@ impl TypeChecker {
                 self.visit_expr(expr)?;
                 if let Some(expected_return_type) = expected_return_type {
                     check_function_result(expr, expected_return_type)?;
+                }
+            }
+            Stmt::Delete(operand) => {
+                self.visit_expr(operand)?;
+                if !matches!(operand.ty, Type::Class(_)) {
+                    return Err(TypeCheckError::new(format!(
+                        "delete requires an object pointer, but got {:?}",
+                        operand.ty
+                    )));
                 }
             }
             Stmt::Expr(expr) => self.visit_expr(expr)?,
@@ -176,6 +195,12 @@ impl TypeChecker {
     match &mut expr.expr {
         Expr::Int(_) => expr.ty = Type::Int,
         Expr::Bool(_) => expr.ty = Type::Bool,
+        Expr::New { class_name } => {
+            if !self.classes.contains(class_name) {
+                return Err(TypeCheckError::new(format!("Undefined class: {class_name}")));
+            }
+            expr.ty = Type::Class(class_name.clone());
+        }
         Expr::Variable(name) => {
             if let Some(var_type) = self.symbols.get(name) {
                 expr.ty = var_type.clone();
@@ -317,6 +342,7 @@ impl TypeChecker {
 fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
     let mut checker = TypeChecker {
         symbols: std::mem::take(symbol_table),
+        classes: HashSet::new(),
     };
     let result = checker.visit_expr(expr);
     *symbol_table = checker.symbols;
@@ -754,6 +780,47 @@ mod tests {
         }];
 
         assert!(typecheck(&mut ast).is_err());
+    }
+
+    #[test]
+    fn typecheck_accepts_new_and_delete_for_declared_class() {
+        let mut ast = vec![
+            Stmt::ClassDef {
+                name: "Point".to_owned(),
+                fields: vec![("x".to_owned(), "int".to_owned())],
+            },
+            statement(Expr::Assignment {
+                name: "point".to_owned(),
+                value: Box::new(typed(Expr::New {
+                    class_name: "Point".to_owned(),
+                })),
+            }),
+            Stmt::Delete(typed(Expr::Variable("point".to_owned()))),
+        ];
+
+        typecheck(&mut ast).expect("declared class allocation and deletion should typecheck");
+    }
+
+    #[test]
+    fn typecheck_rejects_new_for_undeclared_class() {
+        let mut ast = vec![statement(Expr::New {
+            class_name: "Missing".to_owned(),
+        })];
+
+        let error = typecheck(&mut ast).unwrap_err();
+
+        assert!(error.to_string().contains("Undefined class: Missing"));
+    }
+
+    #[test]
+    fn typecheck_rejects_deleting_non_object_value() {
+        let mut ast = vec![Stmt::Delete(typed(Expr::Int(1)))];
+
+        let error = typecheck(&mut ast).unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("delete requires an object pointer"));
     }
 
     #[test]

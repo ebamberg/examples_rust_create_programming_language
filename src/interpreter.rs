@@ -1,5 +1,16 @@
 use crate::ast::model::{ComparisonOperator, Expr, Operator, Prefix, Stmt, TypedExpr, Type};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+#[derive(Clone)]
+enum RuntimeValue {
+    Int(i32),
+    Object(usize),
+}
+
+#[derive(Default)]
+struct HeapObject {
+    _fields: Vec<RuntimeValue>,
+}
 
 #[derive(Clone, Copy)]
 struct FunctionDefinition<'program> {
@@ -9,8 +20,10 @@ struct FunctionDefinition<'program> {
 
 #[derive(Default)]
 pub struct Scope<'program> {
-    variables: HashMap<String, i32>,
+    variables: HashMap<String, RuntimeValue>,
     functions: HashMap<String, FunctionDefinition<'program>>,
+    classes: HashMap<String, usize>,
+    heap: Rc<RefCell<HashMap<usize, Box<HeapObject>>>>,
 }
 
 
@@ -28,8 +41,14 @@ pub fn eval_program(program: &[Stmt]) -> Vec<i32> {
 
 fn register_functions<'program>(program: &'program [Stmt], scope: &mut Scope<'program>) {
     for stmt in program {
-        if let Stmt::Function { name, params, body, .. } = stmt {
-            scope.functions.insert(name.clone(), FunctionDefinition { params, body });
+        match stmt {
+            Stmt::Function { name, params, body, .. } => {
+                scope.functions.insert(name.clone(), FunctionDefinition { params, body });
+            }
+            Stmt::ClassDef { name, fields } => {
+                scope.classes.insert(name.clone(), fields.len());
+            }
+            _ => {}
         }
     }
 }
@@ -41,7 +60,8 @@ fn eval_global_statements<'program>(
     let mut results = Vec::new();
     for stmt in statements {
         match stmt {
-            Stmt::Expr(expression) => results.push(eval_expressions(expression, scope)),
+            Stmt::Expr(expression) => results.push(value_as_result(eval_value(expression, scope))),
+            Stmt::Delete(operand) => delete_object(operand, scope),
             Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
             Stmt::Return(_) => panic!("return used outside a function"),
         }
@@ -54,63 +74,105 @@ fn eval_function_body<'program>(body: &'program [Stmt], scope: &mut Scope<'progr
     let mut result = 0;
     for stmt in body {
         match stmt {
-            Stmt::Expr(expression) => result = eval_expressions(expression, scope),
-            Stmt::Return(expression) => return eval_expressions(expression, scope),
+            Stmt::Expr(expression) => result = value_as_result(eval_value(expression, scope)),
+            Stmt::Delete(operand) => delete_object(operand, scope),
+            Stmt::Return(expression) => return value_as_result(eval_value(expression, scope)),
             Stmt::ClassDef { .. } | Stmt::Function { .. } => {}
         }
     }
     result
 }
 
+#[cfg(test)]
 pub fn eval_expressions<'program>(node: &TypedExpr, scope: &mut Scope<'program>) -> i32 {
+    value_as_result(eval_value(node, scope))
+}
+
+fn value_as_result(value: RuntimeValue) -> i32 {
+    match value {
+        RuntimeValue::Int(value) => value,
+        RuntimeValue::Object(_) => 0,
+    }
+}
+
+fn value_as_int(value: RuntimeValue) -> i32 {
+    match value {
+        RuntimeValue::Int(value) => value,
+        RuntimeValue::Object(_) => panic!("Expected an integer value"),
+    }
+}
+
+fn delete_object<'program>(operand: &TypedExpr, scope: &mut Scope<'program>) {
+    let RuntimeValue::Object(address) = eval_value(operand, scope) else {
+        panic!("delete requires an object pointer");
+    };
+    if address == 0 || scope.heap.borrow_mut().remove(&address).is_none() {
+        panic!("delete of null or invalid object pointer");
+    }
+}
+
+fn eval_value<'program>(node: &TypedExpr, scope: &mut Scope<'program>) -> RuntimeValue {
     match &node.expr {
-        Expr::Int(value) => *value,
-        Expr::Bool(value) => i32::from(*value),
-        Expr::Variable(name) => *scope
+        Expr::Int(value) => RuntimeValue::Int(*value),
+        Expr::Bool(value) => RuntimeValue::Int(i32::from(*value)),
+        Expr::Variable(name) => scope
             .variables
             .get(name)
+            .cloned()
             .unwrap_or_else(|| panic!("Undefined variable: {name}")),
+        Expr::New { class_name } => {
+            let field_count = *scope
+                .classes
+                .get(class_name)
+                .unwrap_or_else(|| panic!("Undefined class: {class_name}"));
+            let mut object = Box::new(HeapObject {
+                _fields: vec![RuntimeValue::Int(0); field_count],
+            });
+            let address = (&mut *object as *mut HeapObject) as usize;
+            scope.heap.borrow_mut().insert(address, object);
+            RuntimeValue::Object(address)
+        }
         Expr::Assignment { name, value } => {
-            let result = eval_expressions(value, scope);
-            scope.variables.insert(name.clone(), result);
+            let result = eval_value(value, scope);
+            scope.variables.insert(name.clone(), result.clone());
             result
         }
         Expr::Unary { prefix, operand } => {
-            let value = eval_expressions(operand, scope);
+            let value = value_as_int(eval_value(operand, scope));
             match prefix {
-                Prefix::Plus => value,
-                Prefix::Minus => -value,
-                Prefix::Not => i32::from(value == 0),
+                Prefix::Plus => RuntimeValue::Int(value),
+                Prefix::Minus => RuntimeValue::Int(-value),
+                Prefix::Not => RuntimeValue::Int(i32::from(value == 0)),
             }
         }
         Expr::Binary { operator, left, right } => {
-            let left_value = eval_expressions(left, scope);
-            let right_value = eval_expressions(right, scope);
-            match operator {
+            let left_value = value_as_int(eval_value(left, scope));
+            let right_value = value_as_int(eval_value(right, scope));
+            RuntimeValue::Int(match operator {
                 Operator::Plus => left_value + right_value,
                 Operator::Minus => left_value - right_value,
                 Operator::Divide => left_value / right_value,
                 Operator::Multiply => left_value * right_value,
-            }
+            })
         }
         Expr::Comparison { operator, left, right } => {
-            let left_value = eval_expressions(left, scope);
-            let right_value = eval_expressions(right, scope);
-            i32::from(match operator {
+            let left_value = value_as_int(eval_value(left, scope));
+            let right_value = value_as_int(eval_value(right, scope));
+            RuntimeValue::Int(i32::from(match operator {
                 ComparisonOperator::LessThan => left_value < right_value,
                 ComparisonOperator::LessThanOrEqual => left_value <= right_value,
                 ComparisonOperator::GreaterThan => left_value > right_value,
                 ComparisonOperator::GreaterThanOrEqual => left_value >= right_value,
                 ComparisonOperator::Equal => left_value == right_value,
                 ComparisonOperator::NotEqual => left_value != right_value,
-            })
+            }))
         }
         Expr::Conditional {
             condition,
             then_branch,
             else_branch,
         } => {
-            let branch = if eval_expressions(condition, scope) != 0 {
+            let branch = if value_as_int(eval_value(condition, scope)) != 0 {
                 Some(then_branch)
             } else {
                 else_branch.as_ref()
@@ -119,30 +181,31 @@ pub fn eval_expressions<'program>(node: &TypedExpr, scope: &mut Scope<'program>)
                 .map(|nodes| {
                     nodes
                         .iter()
-                        .map(|node| eval_expressions(node, scope))
+                        .map(|node| value_as_result(eval_value(node, scope)))
                         .last()
                         .unwrap_or(0)
                 })
-                .unwrap_or(0)
+                .map(RuntimeValue::Int)
+                .unwrap_or(RuntimeValue::Int(0))
         }
         Expr::WhileLoop { condition, body } => {
-            while eval_expressions(condition, scope) != 0 {
+            while value_as_int(eval_value(condition, scope)) != 0 {
                 for expression in body {
-                    eval_expressions(expression, scope);
+                    eval_value(expression, scope);
                 }
             }
-            0
+            RuntimeValue::Int(0)
         }
         Expr::DoWhileLoop { body, condition } => {
             loop {
                 for expression in body {
-                    eval_expressions(expression, scope);
+                    eval_value(expression, scope);
                 }
-                if eval_expressions(condition, scope) == 0 {
+                if value_as_int(eval_value(condition, scope)) == 0 {
                     break;
                 }
             }
-            0
+            RuntimeValue::Int(0)
         }
         Expr::Call { function, args } => {
             let function_def = *scope
@@ -157,16 +220,18 @@ pub fn eval_expressions<'program>(node: &TypedExpr, scope: &mut Scope<'program>)
                 );
             }
 
-            let argument_values: Vec<_> = args.iter().map(|arg| eval_expressions(arg, scope)).collect();
+            let argument_values: Vec<_> = args.iter().map(|arg| eval_value(arg, scope)).collect();
             let mut call_scope = Scope {
                 variables: scope.variables.clone(),
                 functions: scope.functions.clone(),
+                classes: scope.classes.clone(),
+                heap: scope.heap.clone(),
             };
             for ((name, _), value) in function_def.params.iter().zip(argument_values) {
                 call_scope.variables.insert(name.clone(), value);
             }
 
-            eval_function_body(function_def.body, &mut call_scope)
+            RuntimeValue::Int(eval_function_body(function_def.body, &mut call_scope))
         }
     }
 }

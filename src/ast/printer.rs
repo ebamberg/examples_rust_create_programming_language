@@ -35,6 +35,11 @@ fn print_statement(stmt: &Stmt, node_prefix: &str, is_last: bool) {
             let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
             print_node(expr, &child_prefix, true);
         }
+        Stmt::Delete(expr) => {
+            println!("{node_prefix}{branch}Delete");
+            let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });
+            print_node(expr, &child_prefix, true);
+        }
         Stmt::Expr(expr) => print_node(expr, node_prefix, is_last),
     }
 }
@@ -45,6 +50,7 @@ fn print_node(node: &TypedExpr, node_prefix: &str, is_last: bool) {
         Expr::Int(value) => println!("{node_prefix}{branch}Int({value})"),
         Expr::Bool(value) => println!("{node_prefix}{branch}Bool({value})"),
         Expr::Variable(name) => println!("{node_prefix}{branch}Variable({name})"),
+        Expr::New { class_name } => println!("{node_prefix}{branch}New({class_name})"),
         Expr::Assignment { name, value } => {
             println!("{node_prefix}{branch}Assignment({name})");
             let child_prefix = format!("{node_prefix}{}", if is_last { "    " } else { "|   " });

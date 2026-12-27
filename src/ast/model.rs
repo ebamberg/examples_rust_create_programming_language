@@ -4,6 +4,7 @@ pub enum Type {
     Int,
     Bool,
     Void,
+    Class(String),
     Function { param_types: Vec<Type>, return_type: Box<Type> },
     Unknown,
 }
@@ -65,6 +66,7 @@ pub enum Stmt {
         return_type: Type,
         body: Vec<Stmt>,
     },
+    Delete(TypedExpr),
     Return(TypedExpr),
     Expr(TypedExpr),
 }
@@ -75,6 +77,9 @@ pub enum Expr {
     Int(i32),
     Bool(bool),
     Variable(String),
+    New {
+        class_name: String,
+    },
     Assignment {
         name: String,
         value: Box<TypedExpr>,

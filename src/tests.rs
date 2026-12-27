@@ -67,6 +67,23 @@ fn class_definition_is_converted_to_ast() {
 }
 
 #[test]
+fn allocates_and_deletes_class_instances_in_both_runtimes() {
+    let source = "class Point { x: int; y: int; }; let point = new Point(); delete point; 7";
+    let parsed = parse_source(source).expect("class allocation program should parse");
+    let mut program = from_parsed_program(parsed).expect("class program AST should be created");
+    crate::typecheck::typecheck(&mut program).expect("class allocation should typecheck");
+
+    assert_eq!(interpreter::eval_program(&program), [0, 7]);
+
+    let context = compiler::new_compiler_context();
+    let module = compiler::compile(&context, program);
+    let results = compiler::execute_jit(module);
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[1..], [0, 7]);
+}
+
+#[test]
 fn visitor_builder_matches_expression_ast_builder() {
     for source in [
         "let total: int = 1 + 2 * 3",
