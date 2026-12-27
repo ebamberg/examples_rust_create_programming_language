@@ -55,14 +55,14 @@ fn function_definition_is_converted_to_ast() {
 
 #[test]
 fn class_definition_is_converted_to_ast() {
-    let parsed = parse_source("class Point { x: int next: Other }")
+    let parsed = parse_source("class Point { x: int; y: int; }")
         .expect("class definition should parse");
     let program = from_parsed_program(parsed).expect("class AST should be created");
 
     assert!(matches!(
         &program[0],
         Stmt::ClassDef { name, fields }
-            if name == "Point" && fields == &[("x".to_owned(), "int".to_owned()), ("next".to_owned(), "Other".to_owned())]
+            if name == "Point" && fields == &[("x".to_owned(), "int".to_owned()), ("y".to_owned(), "int".to_owned())]
     ));
 }
 

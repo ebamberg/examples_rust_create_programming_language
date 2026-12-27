@@ -36,93 +36,112 @@ fn unify (t1: Type, t2: Type) -> Result<Type, TypeCheckError> {
     }
 }
 
-pub fn typecheck(ast: &mut Vec<Stmt>) -> Result<(), TypeCheckError> {
-    let mut symbol_table = SymbolTable::new();
+pub fn typecheck(ast: &mut [Stmt]) -> Result<(), TypeCheckError> {
+    TypeChecker::new().visit_program(ast)
+}
 
-    // 1. First pass: for mutual recursion : collect fucntion declarations and their types as functions can refer to each other
-    for stmt in ast.iter() {
-        if let Stmt::Function { name, params, return_type, .. } = stmt {
-            let param_types: Vec<Type> = params.iter().map(|(_, ty)| ty.clone()).collect();
-            let func_type = Type::Function {
-                param_types,
-                return_type: Box::new(return_type.clone()),
-            };
-            symbol_table.insert(name.clone(), func_type);
+struct TypeChecker {
+    symbols: SymbolTable,
+}
+
+impl TypeChecker {
+    fn new() -> Self {
+        Self {
+            symbols: SymbolTable::new(),
         }
     }
 
-    // 2. Second pass: typecheck each statement in the AST
-    for stmt in ast.iter_mut() {
-        typecheck_statement(stmt, &mut symbol_table)?;
+    fn visit_program(mut self, ast: &mut [Stmt]) -> Result<(), TypeCheckError> {
+        for stmt in ast.iter() {
+            if let Stmt::Function {
+                name,
+                params,
+                return_type,
+                ..
+            } = stmt
+            {
+                let param_types = params.iter().map(|(_, ty)| ty.clone()).collect();
+                self.symbols.insert(
+                    name.clone(),
+                    Type::Function {
+                        param_types,
+                        return_type: Box::new(return_type.clone()),
+                    },
+                );
+            }
+        }
+
+        for stmt in ast {
+            self.visit_statement(stmt, None)?;
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-fn typecheck_statement(stmt: &mut Stmt, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
-    typecheck_statement_with_return_type(stmt, symbol_table, None)
-}
-
-fn typecheck_statement_with_return_type(
-    stmt: &mut Stmt,
-    symbol_table: &mut SymbolTable,
-    expected_return_type: Option<&Type>,
-) -> Result<(), TypeCheckError> {
-    match stmt {
-        Stmt::ClassDef { .. } => {}
-        Stmt::Function {
-            params,
-            return_type,
-            body,
-            ..
-        } => {
-            let mut local_symbols = symbol_table.clone();
-            for (name, ty) in params {
-                local_symbols.insert(name.clone(), ty.clone());
-            }
-            for stmt in body.iter() {
-                if let Stmt::Function { name, params, return_type, .. } = stmt {
-                    let param_types = params.iter().map(|(_, ty)| ty.clone()).collect();
-                    local_symbols.insert(
-                        name.clone(),
-                        Type::Function {
-                            param_types,
-                            return_type: Box::new(return_type.clone()),
-                        },
-                    );
+    fn visit_statement(
+        &mut self,
+        stmt: &mut Stmt,
+        expected_return_type: Option<&Type>,
+    ) -> Result<(), TypeCheckError> {
+        match stmt {
+            Stmt::ClassDef { .. } => {}
+            Stmt::Function {
+                params,
+                return_type,
+                body,
+                ..
+            } => {
+                let mut local_symbols = self.symbols.clone();
+                for (name, ty) in params {
+                    local_symbols.insert(name.clone(), ty.clone());
                 }
-            }
-            for stmt in body.iter_mut() {
-                typecheck_statement_with_return_type(
-                    stmt,
-                    &mut local_symbols,
-                    Some(return_type),
-                )?;
-            }
+                for stmt in body.iter() {
+                    if let Stmt::Function {
+                        name,
+                        params,
+                        return_type,
+                        ..
+                    } = stmt
+                    {
+                        let param_types = params.iter().map(|(_, ty)| ty.clone()).collect();
+                        local_symbols.insert(
+                            name.clone(),
+                            Type::Function {
+                                param_types,
+                                return_type: Box::new(return_type.clone()),
+                            },
+                        );
+                    }
+                }
 
-            if !body.iter().any(|stmt| matches!(stmt, Stmt::Return(_))) {
-                let result = body
-                    .iter()
-                    .rev()
-                    .find_map(|stmt| match stmt {
+                let mut function_checker = TypeChecker {
+                    symbols: local_symbols,
+                };
+                for stmt in body.iter_mut() {
+                    function_checker.visit_statement(stmt, Some(return_type))?;
+                }
+
+                if !body.iter().any(|stmt| matches!(stmt, Stmt::Return(_))) {
+                    let result = body.iter().rev().find_map(|stmt| match stmt {
                         Stmt::Expr(expr) => Some(expr),
                         Stmt::ClassDef { .. } | Stmt::Function { .. } | Stmt::Return(_) => None,
                     });
-                if let Some(result) = result {
-                    check_function_result(result, return_type)?;
-                } else {
-                    unify(return_type.clone(), Type::Void)?;
+                    if let Some(result) = result {
+                        check_function_result(result, return_type)?;
+                    } else {
+                        unify(return_type.clone(), Type::Void)?;
+                    }
                 }
             }
-        }
-        Stmt::Return(expr) => {
-            typecheck_stmt(expr, symbol_table)?;
-            if let Some(expected_return_type) = expected_return_type {
-                check_function_result(expr, expected_return_type)?;
+            Stmt::Return(expr) => {
+                self.visit_expr(expr)?;
+                if let Some(expected_return_type) = expected_return_type {
+                    check_function_result(expr, expected_return_type)?;
+                }
             }
+            Stmt::Expr(expr) => self.visit_expr(expr)?,
         }
-        Stmt::Expr(expr) => typecheck_stmt(expr, symbol_table)?,
+        Ok(())
     }
-    Ok(())
 }
 
 fn check_function_result(expr: &TypedExpr, expected_type: &Type) -> Result<(), TypeCheckError> {
@@ -152,12 +171,13 @@ fn check_branch_result(
     }
 }
 
-fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
+impl TypeChecker {
+    fn visit_expr(&mut self, expr: &mut TypedExpr) -> Result<(), TypeCheckError> {
     match &mut expr.expr {
         Expr::Int(_) => expr.ty = Type::Int,
         Expr::Bool(_) => expr.ty = Type::Bool,
         Expr::Variable(name) => {
-            if let Some(var_type) = symbol_table.get(name) {
+            if let Some(var_type) = self.symbols.get(name) {
                 expr.ty = var_type.clone();
             } else {
                 return Err(TypeCheckError::new( format!("Undefined variable: {}", name) ));
@@ -169,20 +189,20 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             } else {
                 Some(expr.ty.clone())
             };
-            typecheck_stmt(value, symbol_table)?;
+            self.visit_expr(value)?;
             let value_type = match annotation {
                 Some(annotation) => unify(annotation, value.ty.clone())?,
                 None => value.ty.clone(),
             };
-            if let Some(var_type) = symbol_table.get(name) {
+            if let Some(var_type) = self.symbols.get(name) {
                 unify(var_type.clone(), value_type.clone())?;
             } else {
-                symbol_table.insert(name.clone(), value_type.clone());
+                self.symbols.insert(name.clone(), value_type.clone());
             }
             expr.ty = value_type;
         }
         Expr::Unary { prefix, operand } => {
-            typecheck_stmt(operand, symbol_table)?;
+            self.visit_expr(operand)?;
             match prefix {  
                 Prefix::Plus | Prefix::Minus => {
                     if operand.ty != Type::Int {
@@ -199,8 +219,8 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             }       
         }
         Expr::Binary { operator, left, right } => {
-            typecheck_stmt(left, symbol_table)?;
-            typecheck_stmt(right, symbol_table)?;
+            self.visit_expr(left)?;
+            self.visit_expr(right)?;
             match operator {
                 Operator::Plus | Operator::Minus | Operator::Multiply | Operator::Divide => {
                     if left.ty != Type::Int || right.ty != Type::Int {
@@ -211,8 +231,8 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             }
         }
         Expr::Comparison { operator, left, right } => {
-            typecheck_stmt(left, symbol_table)?;
-            typecheck_stmt(right, symbol_table)?;
+            self.visit_expr(left)?;
+            self.visit_expr(right)?;
             match operator {
                 ComparisonOperator::LessThan | ComparisonOperator::LessThanOrEqual |
                 ComparisonOperator::GreaterThan | ComparisonOperator::GreaterThanOrEqual |
@@ -225,13 +245,13 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             }
         }
         Expr::Conditional { condition, then_branch, else_branch }  => {
-            typecheck_stmt(condition, symbol_table)?;
+            self.visit_expr(condition)?;
             if condition.ty != Type::Bool {
                 return Err(TypeCheckError::new( format!("Condition must be a boolean, but got {:?}", condition.ty)));
             }
 
             for stmt in then_branch.iter_mut() {
-                typecheck_stmt(stmt, symbol_table)?;
+                self.visit_expr(stmt)?;
             }
 
             let then_type = then_branch
@@ -243,7 +263,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 
             if let Some(else_branch) = else_branch {
                 for stmt in else_branch.iter_mut() {
-                    typecheck_stmt(stmt, symbol_table)?;
+                    self.visit_expr(stmt)?;
                 }
 
                 let else_type = else_branch
@@ -257,7 +277,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
             expr.ty = result_type;
         }
         Expr::WhileLoop { condition, body } | Expr::DoWhileLoop { condition, body } => {
-            typecheck_stmt(condition, symbol_table)?;
+            self.visit_expr(condition)?;
             if condition.ty != Type::Bool {
                 return Err(TypeCheckError::new(format!(
                     "Loop condition must be a boolean, but got {:?}",
@@ -265,13 +285,13 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
                 )));
             }
             for statement in body {
-                typecheck_stmt(statement, symbol_table)?;
+                self.visit_expr(statement)?;
             }
             expr.ty = Type::Void;
         }
         Expr::Call { function, args } => {
             // Implementation for function calls
-            let func_type = symbol_table.get(function).ok_or_else(|| TypeCheckError::new(format!("Undefined function: {}", function)))?.clone();        
+            let func_type = self.symbols.get(function).ok_or_else(|| TypeCheckError::new(format!("Undefined function: {}", function)))?.clone();
             if let Type::Function { param_types, return_type } = func_type {
                 if args.len() != param_types.len() {
                     return Err(TypeCheckError::new(format!("Function {} expects {} arguments, but got {}", function, param_types.len(), args.len())));
@@ -279,7 +299,7 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
 
                 // checks each argument against the corresponding parameter type, unify throws error if no match
                 for (arg, param_type) in args.iter_mut().zip(param_types.iter()) {
-                    typecheck_stmt(arg, symbol_table)?;        
+                    self.visit_expr(arg)?;
                     unify(arg.ty.clone(), param_type.clone())?;
                 }        
                 // parameters match specified types, so we can set the return type of the function call expression
@@ -290,6 +310,17 @@ fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Resul
         }
     }        
     Ok(())
+}
+}
+
+#[cfg(test)]
+fn typecheck_stmt(expr: &mut TypedExpr, symbol_table: &mut SymbolTable) -> Result<(), TypeCheckError> {
+    let mut checker = TypeChecker {
+        symbols: std::mem::take(symbol_table),
+    };
+    let result = checker.visit_expr(expr);
+    *symbol_table = checker.symbols;
+    result
 }
 
 
@@ -522,6 +553,207 @@ mod tests {
         typecheck_stmt(&mut conditional, &mut symbols).unwrap();
 
         assert_eq!(conditional.ty, Type::Bool);
+    }
+
+    #[test]
+    fn typecheck_stmt_rejects_wrong_function_argument_count() {
+        let mut symbols = SymbolTable::new();
+        symbols.insert(
+            "takes_one".to_owned(),
+            Type::Function {
+                param_types: vec![Type::Int],
+                return_type: Box::new(Type::Int),
+            },
+        );
+        let mut call = typed(Expr::Call {
+            function: "takes_one".to_owned(),
+            args: Vec::new(),
+        });
+
+        let error = typecheck_stmt(&mut call, &mut symbols).unwrap_err();
+
+        assert!(error.to_string().contains("expects 1 arguments, but got 0"));
+    }
+
+    #[test]
+    fn typecheck_stmt_rejects_wrong_function_argument_type() {
+        let mut symbols = SymbolTable::new();
+        symbols.insert(
+            "takes_int".to_owned(),
+            Type::Function {
+                param_types: vec![Type::Int],
+                return_type: Box::new(Type::Int),
+            },
+        );
+        let mut call = typed(Expr::Call {
+            function: "takes_int".to_owned(),
+            args: vec![typed(Expr::Bool(true))],
+        });
+
+        assert!(typecheck_stmt(&mut call, &mut symbols).is_err());
+    }
+
+    #[test]
+    fn typecheck_stmt_rejects_undefined_function() {
+        let mut symbols = SymbolTable::new();
+        let mut call = typed(Expr::Call {
+            function: "missing".to_owned(),
+            args: Vec::new(),
+        });
+
+        let error = typecheck_stmt(&mut call, &mut symbols).unwrap_err();
+
+        assert!(error.to_string().contains("Undefined function: missing"));
+    }
+
+    #[test]
+    fn typecheck_stmt_rejects_calling_non_function() {
+        let mut symbols = SymbolTable::new();
+        symbols.insert("value".to_owned(), Type::Int);
+        let mut call = typed(Expr::Call {
+            function: "value".to_owned(),
+            args: Vec::new(),
+        });
+
+        let error = typecheck_stmt(&mut call, &mut symbols).unwrap_err();
+
+        assert!(error.to_string().contains("value is not a function"));
+    }
+
+    #[test]
+    fn typecheck_stmt_sets_loop_types_and_visits_bodies() {
+        let mut symbols = SymbolTable::new();
+        let mut while_loop = typed(Expr::WhileLoop {
+            condition: Box::new(typed(Expr::Bool(true))),
+            body: vec![typed(Expr::Int(1))],
+        });
+        let mut do_while_loop = typed(Expr::DoWhileLoop {
+            body: vec![typed(Expr::Int(2))],
+            condition: Box::new(typed(Expr::Bool(false))),
+        });
+
+        typecheck_stmt(&mut while_loop, &mut symbols).unwrap();
+        typecheck_stmt(&mut do_while_loop, &mut symbols).unwrap();
+
+        assert_eq!(while_loop.ty, Type::Void);
+        assert_eq!(do_while_loop.ty, Type::Void);
+        let Expr::WhileLoop { body, .. } = while_loop.expr else {
+            panic!("expected while loop");
+        };
+        assert_eq!(body[0].ty, Type::Int);
+        let Expr::DoWhileLoop { body, .. } = do_while_loop.expr else {
+            panic!("expected do-while loop");
+        };
+        assert_eq!(body[0].ty, Type::Int);
+    }
+
+    #[test]
+    fn typecheck_stmt_rejects_non_boolean_loop_conditions() {
+        let mut symbols = SymbolTable::new();
+        let mut loops = [
+            typed(Expr::WhileLoop {
+                condition: Box::new(typed(Expr::Int(1))),
+                body: Vec::new(),
+            }),
+            typed(Expr::DoWhileLoop {
+                body: Vec::new(),
+                condition: Box::new(typed(Expr::Int(1))),
+            }),
+        ];
+
+        for loop_expr in &mut loops {
+            assert!(typecheck_stmt(loop_expr, &mut symbols).is_err());
+        }
+    }
+
+    #[test]
+    fn typecheck_registers_mutually_recursive_functions_before_visiting_bodies() {
+        let mut ast = vec![
+            Stmt::Function {
+                name: "first".to_owned(),
+                params: Vec::new(),
+                return_type: Type::Int,
+                body: vec![Stmt::Return(typed(Expr::Call {
+                    function: "second".to_owned(),
+                    args: Vec::new(),
+                }))],
+            },
+            Stmt::Function {
+                name: "second".to_owned(),
+                params: Vec::new(),
+                return_type: Type::Int,
+                body: vec![Stmt::Return(typed(Expr::Call {
+                    function: "first".to_owned(),
+                    args: Vec::new(),
+                }))],
+            },
+        ];
+
+        typecheck(&mut ast).expect("mutually recursive function signatures should be available");
+    }
+
+    #[test]
+    fn typecheck_registers_nested_sibling_functions_before_visiting_bodies() {
+        let mut ast = vec![Stmt::Function {
+            name: "outer".to_owned(),
+            params: Vec::new(),
+            return_type: Type::Int,
+            body: vec![
+                Stmt::Function {
+                    name: "first".to_owned(),
+                    params: Vec::new(),
+                    return_type: Type::Int,
+                    body: vec![Stmt::Return(typed(Expr::Call {
+                        function: "second".to_owned(),
+                        args: Vec::new(),
+                    }))],
+                },
+                Stmt::Function {
+                    name: "second".to_owned(),
+                    params: Vec::new(),
+                    return_type: Type::Int,
+                    body: vec![Stmt::Return(typed(Expr::Int(2)))],
+                },
+                Stmt::Return(typed(Expr::Call {
+                    function: "first".to_owned(),
+                    args: Vec::new(),
+                })),
+            ],
+        }];
+
+        typecheck(&mut ast).expect("nested sibling functions should be visible in their scope");
+    }
+
+    #[test]
+    fn typecheck_does_not_leak_function_locals_into_global_scope() {
+        let mut ast = vec![
+            Stmt::Function {
+                name: "set_local".to_owned(),
+                params: Vec::new(),
+                return_type: Type::Int,
+                body: vec![statement(Expr::Assignment {
+                    name: "local".to_owned(),
+                    value: Box::new(typed(Expr::Int(1))),
+                })],
+            },
+            statement(Expr::Variable("local".to_owned())),
+        ];
+
+        let error = typecheck(&mut ast).unwrap_err();
+
+        assert!(error.to_string().contains("Undefined variable: local"));
+    }
+
+    #[test]
+    fn typecheck_rejects_function_return_type_mismatch() {
+        let mut ast = vec![Stmt::Function {
+            name: "returns_int".to_owned(),
+            params: Vec::new(),
+            return_type: Type::Int,
+            body: vec![Stmt::Return(typed(Expr::Bool(true)))],
+        }];
+
+        assert!(typecheck(&mut ast).is_err());
     }
 
     #[test]

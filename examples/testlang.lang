@@ -22,7 +22,6 @@ class Point {
     y: int;
 }
 
-p1= new Point(10,20);
 
 counter;
 

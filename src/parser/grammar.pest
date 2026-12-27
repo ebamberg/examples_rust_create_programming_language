@@ -48,7 +48,7 @@ ClassTypeIdent = { Identifier }
  * --------------------------------------------------------------- */
 
 ClassDef = { "class" ~ Identifier ~ "{" ~ ClassBody ~ "}" }
-ClassBody = { (FieldDef)* }                                      // next (FieldDef | MethodDef)* 
+ClassBody = { (FieldDef ~ ";"?)* }                              // next (FieldDef | MethodDef)*
 FieldDef = { Identifier ~ ":" ~ Type }
 
 NewExpr = { "new" ~ Identifier ~ "(" ~ Args? ~ ")" }
